@@ -241,6 +241,16 @@ body {
   background: #45cdb9;
 }
 
+.send:disabled {
+  opacity: 0.5;
+  cursor: default;
+  box-shadow: none;
+}
+
+.msg.is-thinking p {
+  color: var(--muted);
+}
+
 .note {
   margin: 8px 0 0;
   color: var(--muted);
