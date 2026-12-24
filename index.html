@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060b14">
+  <meta name="description" content="Sparky - your friendly helper for learning and coding.">
+  <title>Sparky</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="36" height="36" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="#0c1a2a" stroke="#5eead4" stroke-width="2"/>
+            <path d="M26 11 L15 26 h8 l-1 11 L34 22 h-8 z" fill="#5eead4"/>
+          </svg>
+        </span>
+        <div class="titles">
+          <h1>Sparky</h1>
+          <p>Your friendly helper for learning and coding</p>
+        </div>
+      </div>
+      <button id="clearChat" class="clear" type="button">Clear chat</button>
+    </header>
+
+    <nav class="modes" aria-label="Choose a mode">
+      <button class="mode is-active" type="button" data-mode="chat" aria-pressed="true">Chat</button>
+      <button class="mode" type="button" data-mode="code" aria-pressed="false">Code help</button>
+      <button class="mode" type="button" data-mode="lessons" aria-pressed="false">Lessons</button>
+    </nav>
+
+    <main id="chat" class="chat" aria-live="polite">
+      <div class="msg bot">
+        <span class="who">Sparky</span>
+        <p>Hi! I am Sparky. Ask me anything about computers, code or your lessons.</p>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <form id="sendForm" class="send-row" autocomplete="off">
+        <input id="input" class="input" type="text" maxlength="1000" placeholder="Ask me anything..." aria-label="Your message" enterkeyhint="send">
+        <button class="send" type="submit">Send</button>
+      </form>
+      <p class="note">Do not share passwords, keys or bank details here.</p>
+    </footer>
+  </div>
+  <script src="app.js" defer></script>
+</body>
+</html>
