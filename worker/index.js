@@ -22,6 +22,9 @@ const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions";
 const CEREBRAS_MODEL_DEFAULT = "qwen-3.8-27b";
+const CF_AI_BASE = "https://api.cloudflare.com/client/v4/accounts/";
+const CF_ACCOUNT_DEFAULT = "ef65002e73e472ff0b82e38af39f5b58";
+const CF_AI_MODEL_DEFAULT = "@cf/qwen/qwen3-30b-a3b-fp8";
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const PREFERRED_MODELS = [
   "qwen/qwen3.8-27b",
@@ -752,7 +755,18 @@ async function callGroq(url, key, model, mode, messages, memoryText) {
 }
 
 async function askGroq(key, env, mode, messages, memoryText) {
-  // Cerebras first when its key is set. Any error falls back to Groq below.
+  // Cloudflare Workers AI first when its token is set. Any error falls back to the others.
+  const cfToken = env && env.CLOUDFLARE_API_TOKEN ? String(env.CLOUDFLARE_API_TOKEN).trim() : "";
+  if (cfToken) {
+    const cfAccount =
+      env && env.CLOUDFLARE_ACCOUNT_ID ? String(env.CLOUDFLARE_ACCOUNT_ID).trim() || CF_ACCOUNT_DEFAULT : CF_ACCOUNT_DEFAULT;
+    const cfModel =
+      env && env.CLOUDFLARE_AI_MODEL ? String(env.CLOUDFLARE_AI_MODEL).trim() || CF_AI_MODEL_DEFAULT : CF_AI_MODEL_DEFAULT;
+    const cfUrl = CF_AI_BASE + cfAccount + "/ai/v1/chat/completions";
+    const cf = await callGroq(cfUrl, cfToken, cfModel, mode, messages, memoryText);
+    if (cf.ok) return { reply: cf.reply };
+  }
+  // Cerebras next when its key is set. Any error falls back to Groq below.
   const cbKey = env && env.CEREBRAS_API_KEY ? String(env.CEREBRAS_API_KEY).trim() : "";
   if (cbKey) {
     const cbModel =
@@ -1183,6 +1197,7 @@ export default {
           buildReady: Boolean(env && env.GITHUB_TOKEN),
           gmailSet: Boolean(gmailConfig(env)),
           cerebrasSet: Boolean(env && env.CEREBRAS_API_KEY),
+          cloudflareAiSet: Boolean(env && env.CLOUDFLARE_API_TOKEN),
           githubReadSet: Boolean(githubReadToken(env)),
           passwordSet: Boolean(pass)
         },
