@@ -9,6 +9,7 @@
   var HEALTH_URL = API_BASE + "/health";
   var APPS_STATUS_URL = API_BASE + "/api/apps/status";
   var GMAIL_START_URL = API_BASE + "/api/apps/gmail/start";
+  var TEACH_URL = API_BASE + "/api/teach";
 
   var TOKEN_KEY = "sparky_token";
 
@@ -41,6 +42,10 @@
   var APPS_CHECKING = "Checking...";
   var APPS_OPENING = "Opening Google sign in...";
   var APPS_FAILED = "I could not check the apps right now. Please try again.";
+  var TEACH_EMPTY = "No saved lessons yet. Paste a good answer to save it.";
+  var TEACH_FAILED = "I could not load lessons right now. Please try again.";
+  var TEACH_NEED_BOTH = "Write the question and paste the answer first.";
+  var TEACH_PREVIEW = 280;
 
   var HINTS = {
     chat: "Ask me anything about computers or code...",
@@ -56,7 +61,7 @@
   var input = document.getElementById("input");
   var sendBtn = form.querySelector(".send");
   var clearBtn = document.getElementById("clearChat");
-  var modeBtns = document.querySelectorAll(".mode");
+  var modeBtns = document.querySelectorAll(".mode[data-mode]");
   var offlineNote = document.getElementById("offlineNote");
 
   var openMemoryBtn = document.getElementById("openMemory");
@@ -75,6 +80,15 @@
   var githubStatus = document.getElementById("githubStatus");
   var connectGmailBtn = document.getElementById("connectGmail");
   var appsStatus = document.getElementById("appsStatus");
+
+  var teachBtn = document.getElementById("openTeach");
+  var teachPanel = document.getElementById("teachPanel");
+  var closeTeachBtn = document.getElementById("closeTeach");
+  var teachList = document.getElementById("teachList");
+  var teachForm = document.getElementById("teachForm");
+  var teachQuestion = document.getElementById("teachQuestion");
+  var teachAnswer = document.getElementById("teachAnswer");
+  var teachStatus = document.getElementById("teachStatus");
 
   var lockEl = document.getElementById("lock");
   var lockForm = document.getElementById("lockForm");
@@ -144,6 +158,7 @@
     setToken("");
     memoryPanel.hidden = true;
     appsPanel.hidden = true;
+    teachPanel.hidden = true;
     showLock(LOCKED, true);
   }
 
@@ -316,16 +331,24 @@
 
   // ---- Memory panel ----
 
-  function memoryRequest(query, options) {
+  function panelRequest(url, options) {
     var opts = options || {};
     var headers = opts.headers || {};
     headers["X-Sparky-Token"] = getToken();
     opts.headers = headers;
-    return fetch(MEMORY_URL + query, opts).then(function (res) {
+    return fetch(url, opts).then(function (res) {
       return res.json().catch(function () {
         return null;
       });
     });
+  }
+
+  function memoryRequest(query, options) {
+    return panelRequest(MEMORY_URL + query, options);
+  }
+
+  function teachRequest(query, options) {
+    return panelRequest(TEACH_URL + query, options);
   }
 
   function memoryProblem(data, fallback) {
@@ -337,6 +360,7 @@
       setToken("");
       memoryPanel.hidden = true;
       appsPanel.hidden = true;
+      teachPanel.hidden = true;
       showLock(NO_PASSWORD_SET, false);
       return NO_PASSWORD_SET;
     }
@@ -525,6 +549,124 @@
       });
   });
 
+  // ---- Teach panel ----
+
+  function setTeachStatus(text) {
+    teachStatus.textContent = text || "";
+  }
+
+  function renderLessons(lessons) {
+    teachList.innerHTML = "";
+    if (!lessons || lessons.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "memory-empty";
+      empty.textContent = TEACH_EMPTY;
+      teachList.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < lessons.length; i++) {
+      var lesson = lessons[i];
+      var item = document.createElement("div");
+      item.className = "memory-item";
+
+      var head = document.createElement("div");
+      head.className = "memory-head";
+      var question = document.createElement("strong");
+      question.textContent = lesson.question;
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "memory-del";
+      del.textContent = "Delete";
+      del.setAttribute("data-id", lesson.id);
+      del.addEventListener("click", function () {
+        deleteLesson(this.getAttribute("data-id"));
+      });
+      head.appendChild(question);
+      head.appendChild(del);
+
+      var body = document.createElement("p");
+      var answer = String(lesson.answer || "");
+      body.textContent =
+        answer.length > TEACH_PREVIEW ? answer.slice(0, TEACH_PREVIEW) + "..." : answer;
+
+      item.appendChild(head);
+      item.appendChild(body);
+      teachList.appendChild(item);
+    }
+  }
+
+  function loadLessons(doneText) {
+    setTeachStatus("Loading...");
+    teachRequest("", { method: "GET" })
+      .then(function (data) {
+        if (data && Array.isArray(data.lessons)) {
+          renderLessons(data.lessons);
+          setTeachStatus(doneText || "");
+          return;
+        }
+        renderLessons([]);
+        setTeachStatus(memoryProblem(data, TEACH_FAILED));
+      })
+      .catch(function () {
+        renderLessons([]);
+        setTeachStatus(TEACH_FAILED);
+      });
+  }
+
+  function deleteLesson(id) {
+    if (!id) return;
+    setTeachStatus("Deleting...");
+    teachRequest("/" + encodeURIComponent(id), { method: "DELETE" })
+      .then(function (data) {
+        if (data && data.ok) {
+          loadLessons("");
+          return;
+        }
+        setTeachStatus(memoryProblem(data, TEACH_FAILED));
+      })
+      .catch(function () {
+        setTeachStatus(TEACH_FAILED);
+      });
+  }
+
+  teachBtn.addEventListener("click", function () {
+    teachPanel.hidden = false;
+    setTeachStatus("");
+    loadLessons();
+  });
+
+  closeTeachBtn.addEventListener("click", function () {
+    teachPanel.hidden = true;
+  });
+
+  teachForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var question = teachQuestion.value.trim();
+    var answer = teachAnswer.value.trim();
+    if (!question || !answer) {
+      setTeachStatus(TEACH_NEED_BOTH);
+      return;
+    }
+    setTeachStatus("Saving...");
+    teachRequest("", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: question, answer: answer })
+    })
+      .then(function (data) {
+        if (data && data.ok) {
+          teachQuestion.value = "";
+          teachAnswer.value = "";
+          loadLessons("Lesson saved.");
+          return;
+        }
+        setTeachStatus(memoryProblem(data, TEACH_FAILED));
+      })
+      .catch(function () {
+        setTeachStatus(TEACH_FAILED);
+      });
+  });
+
   // ---- Lock screen ----
 
   lockForm.addEventListener("submit", function (e) {
@@ -581,6 +723,7 @@
           setToken("");
           memoryPanel.hidden = true;
           appsPanel.hidden = true;
+          teachPanel.hidden = true;
           showLock(NO_PASSWORD_SET, false);
         }
       })
