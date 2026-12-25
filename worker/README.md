@@ -2,6 +2,12 @@
 
 This worker gives Sparky his brain. It calls Groq with a free key. All keys and the app password stay in Cloudflare as Worker secrets. Never put them in a file.
 
+Files in this folder:
+
+- `index.js`: the main worker. Chat, login, memory and Build mode.
+- `apps.js`: read only Gmail and GitHub helpers.
+- `schema.sql`: the database tables.
+
 ## Secrets
 
 Set these in the Cloudflare dashboard (Worker sparky -> Settings -> Variables and Secrets -> Add) or with wrangler:
@@ -9,6 +15,8 @@ Set these in the Cloudflare dashboard (Worker sparky -> Settings -> Variables an
 - GROQ_API_KEY: free key from https://console.groq.com/keys
 - GITHUB_TOKEN: fine-grained token with Contents read and write on MuhammadHadi1111/sparky-builds (needed for Build mode).
 - SPARKY_PASSWORD: the one password for the whole app. The page asks for it once per device.
+- GITHUB_READ_TOKEN: fine-grained token with read only access for GitHub apps (see below).
+- GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET: from Google Cloud (see below).
 
 With wrangler:
 
@@ -16,6 +24,9 @@ With wrangler:
 npx wrangler secret put GROQ_API_KEY
 npx wrangler secret put GITHUB_TOKEN
 npx wrangler secret put SPARKY_PASSWORD
+npx wrangler secret put GITHUB_READ_TOKEN
+npx wrangler secret put GMAIL_CLIENT_ID
+npx wrangler secret put GMAIL_CLIENT_SECRET
 npx wrangler deploy
 ```
 
@@ -24,7 +35,7 @@ npx wrangler deploy
 Sparky keeps small memory notes in a free Cloudflare D1 database named `sparky-db`.
 
 1. In the Cloudflare dashboard open Storage and Databases -> D1 -> Create database. Name it `sparky-db`.
-2. Open `sparky-db` -> Console. Copy the text of `worker/schema.sql`, paste it and run it. This makes the `memory` table.
+2. Open `sparky-db` -> Console. Copy the text of `worker/schema.sql`, paste it and run it. This makes the `memory` and `app_tokens` tables. If you already made `memory`, run only the `app_tokens` block in the Apps section below.
 3. Open Worker `sparky` -> Settings -> Bindings -> Add -> D1 database. Set the variable name to `DB` and pick `sparky-db`. Save.
 4. Run `npx wrangler deploy` again after you change a secret or a binding.
 
@@ -36,14 +47,89 @@ npx wrangler d1 execute sparky-db --remote --file schema.sql
 
 Optional: add a Worker variable or secret named `GROQ_MODEL` to pick one model. If it is not set, the worker picks a free Groq model by itself.
 
+## Apps: Gmail and GitHub (read only)
+
+Sparky can read your Gmail and GitHub inside chat. He can only read. He never sends, deletes, archives or changes anything.
+
+Ask him in chat, for example:
+- "show my last 3 emails"
+- "any unread mail from GitHub?"
+- "list my GitHub repos"
+- "show open issues on my MyGuard repo"
+- "read README of sparky"
+
+You can also use plain commands: `/gmail 3`, `/gmail unread`, `/gmail read EMAIL_ID`, `/github repos`, `/github issues MyGuard`, `/github read sparky README.md`.
+
+### 1. GitHub read token
+
+1. On your phone open https://github.com/settings/personal-access-tokens/new in Chrome.
+2. Token name: `sparky-read`. Pick an expiration date you will remember.
+3. Repository access: Only select repositories. Pick `sparky`, `MyGuard` and any other repo you want Sparky to read.
+4. Permissions: Repository permissions -> Contents: Read only. Issues: Read only. Metadata: Read only (it is already on).
+5. Tap Generate token and copy it.
+6. In Cloudflare open Worker `sparky` -> Settings -> Variables and Secrets -> Add. Type: Secret. Key - `GITHUB_READ_TOKEN`. Value - paste the token. Save.
+
+### 2. Gmail keys (Google Cloud)
+
+1. On your phone open https://console.cloud.google.com in Chrome. Tap the three dots menu and turn on Desktop site.
+2. Tap the project list at the top and make a new project. Name it `sparky`.
+3. Open APIs and Services -> Library. Search for Gmail API and tap Enable.
+4. Open APIs and Services -> OAuth consent screen. Choose External. Fill App name `Sparky` and your email. Save.
+5. Add yourself as a test user: OAuth consent screen -> Audience (or Test users) -> Add users -> your Gmail address. Save.
+6. Open APIs and Services -> Credentials -> Create credentials -> OAuth client ID. Application type: Web application. Name: `Sparky`.
+7. In Authorized redirect URIs tap Add URI and paste exactly:
+   `https://sparky.muhammadfha86.workers.dev/api/apps/gmail/callback`
+8. Tap Create. Copy the Client ID and Client secret.
+9. In Cloudflare open Worker `sparky` -> Settings -> Variables and Secrets -> Add. Add two Secrets, one at a time:
+   - Key - `GMAIL_CLIENT_ID`. Value - the Client ID.
+   - Key - `GMAIL_CLIENT_SECRET`. Value - the Client secret.
+10. Deploy the worker again by hand. Cloudflare needs the new secrets.
+
+### 3. Run the new SQL in D1
+
+1. In Cloudflare open Storage and Databases -> D1 -> `sparky-db` -> Console.
+2. Paste this one block and run it:
+
+```sql
+CREATE TABLE IF NOT EXISTS app_tokens (
+  provider TEXT PRIMARY KEY,
+  refresh_token TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+```
+
+### 4. Connect Gmail in Sparky
+
+1. Open https://muhammadhadi1111.github.io/sparky/ and unlock.
+2. Tap Apps. Gmail shows Not connected. Tap Connect Gmail.
+3. Pick your Google account and tap Allow. Wait for the page that says Gmail is connected.
+4. Open Apps again and check that Gmail shows Connected.
+
+Note: while the Google app is in Testing mode, Google can stop the token after 7 days. If Gmail stops working, open Apps and tap Connect Gmail again. To stop this, publish the app in Google Cloud (OAuth consent screen -> Publish app). Do not pay for anything.
+
+### 5. Test
+
+In chat send `/github repos`. You should see your repo names. Then send `/gmail 3`. You should see your last 3 emails.
+
+The Gmail refresh token is stored in the `app_tokens` table. It never goes to the page. The build token `GITHUB_TOKEN` is not used for these reads. Sparky only calls Gmail and GitHub with GET requests.
+
+### Not included
+
+- Sparky cannot send, delete, archive or change email or GitHub data. Read only.
+- Sparky does not download attachments.
+- Instagram and other apps come later.
+
 ## Routes
 
-- GET /health: open. Shows ok, keySet, buildReady and passwordSet.
+- GET /health: open. Shows ok, keySet, buildReady, gmailSet, githubReadSet and passwordSet.
 - POST /api/login: body {"password": "..."}. Returns a signed token.
 - POST /api/chat: needs header X-Sparky-Token. Body {mode, messages}.
 - GET /api/memory: needs header X-Sparky-Token. Lists notes.
 - POST /api/memory: needs header X-Sparky-Token. Body {title, text}.
 - DELETE /api/memory?id=...: needs header X-Sparky-Token. Deletes one note.
+- GET /api/apps/status: needs header X-Sparky-Token. Shows if Gmail and GitHub are connected.
+- GET /api/apps/gmail/start: needs header X-Sparky-Token. Returns the Google sign in link.
+- GET /api/apps/gmail/callback: called by Google. It needs no app header. It is guarded by a signed state that only the worker can make, and it only lasts 10 minutes.
 
 The page talks to `https://sparky.muhammadfha86.workers.dev`.
 
