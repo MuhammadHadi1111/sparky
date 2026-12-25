@@ -15,6 +15,7 @@ import {
   stripAppTags,
   takeAppTag
 } from "./apps.js";
+import { handleTeach, loadLessons, teachBlock } from "./teach.js";
 
 
 const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
@@ -1105,14 +1106,16 @@ async function handleChat(request, env, headers) {
   if (rateLimited(ip)) return appError("busy", 200, headers);
 
   const memoryText = memoryBlock(await loadMemory(env));
-  const result = await askGroq(key, env, mode, messages, memoryText);
+  const lessonText = teachBlock(await loadLessons(env), messages[messages.length - 1].content);
+  const contextText = [memoryText, lessonText].filter(Boolean).join("\n\n");
+  const result = await askGroq(key, env, mode, messages, contextText);
   if (result.error === "busy") return appError("busy", 200, headers);
   if (result.error) return appError("failed", 200, headers);
 
   let reply = result.reply;
   const tagged = takeAppTag(reply);
   if (tagged.cmd) {
-    const answered = await appReply(env, tagged.cmd, key, mode, messages, memoryText);
+    const answered = await appReply(env, tagged.cmd, key, mode, messages, contextText);
     reply = answered.reply;
   } else {
     reply = tagged.reply;
@@ -1162,6 +1165,8 @@ export default {
     const isAppsStatus = path === "/api/apps/status";
     const isGmailStart = path === "/api/apps/gmail/start";
     const isGmailCallback = path === "/api/apps/gmail/callback";
+    const isTeach = path === "/api/teach";
+    const isTeachOne = path.indexOf("/api/teach/") === 0;
 
     // Google sends the browser here with no app header. The signed state guards it.
     if (isGmailCallback) {
@@ -1169,7 +1174,15 @@ export default {
       return handleGmailCallback(request, env, url);
     }
 
-    if (!isChat && !isMemory && !isLogin && !isAppsStatus && !isGmailStart) {
+    if (
+      !isChat &&
+      !isMemory &&
+      !isLogin &&
+      !isAppsStatus &&
+      !isGmailStart &&
+      !isTeach &&
+      !isTeachOne
+    ) {
       return json({ error: "not_found" }, 404, cors);
     }
 
@@ -1185,6 +1198,17 @@ export default {
     if ((isAppsStatus || isGmailStart) && request.method !== "GET") {
       return json({ error: "method_not_allowed" }, 405, cors);
     }
+    if (
+      isTeach &&
+      request.method !== "GET" &&
+      request.method !== "POST" &&
+      request.method !== "DELETE"
+    ) {
+      return json({ error: "method_not_allowed" }, 405, cors);
+    }
+    if (isTeachOne && request.method !== "DELETE") {
+      return json({ error: "method_not_allowed" }, 405, cors);
+    }
 
     if (!allowed) {
       return appError("forbidden", 403, {});
@@ -1198,6 +1222,7 @@ export default {
     if (isAppsStatus) return handleAppsStatus(env, cors);
     if (isGmailStart) return handleGmailStart(request, env, cors);
     if (isMemory) return handleMemory(request, env, url, cors);
+    if (isTeach || isTeachOne) return handleTeach(request, env, url, cors, findPrivate);
     return handleChat(request, env, cors);
   }
 };
