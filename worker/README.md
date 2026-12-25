@@ -46,3 +46,12 @@ Optional: add a Worker variable or secret named `GROQ_MODEL` to pick one model. 
 - DELETE /api/memory?id=...: needs header X-Sparky-Token. Deletes one note.
 
 The page talks to `https://sparky.muhammadfha86.workers.dev`.
+
+## Page files and offline cache
+
+The page lives in the repo root: `index.html`, `style.css`, `history.js`, `app.js`, `manifest.webmanifest`, `sw.js` and the icons.
+
+- `sw.js` is the service worker. It caches the page files so Sparky opens with no internet. Answers still need the internet.
+- Change `CACHE_NAME` in `sw.js` (for example `sparky-v2`) when you change a page file. The browser then loads the new files.
+- Chat history is saved on the device in localStorage under `sparky_history`, one list per mode, newest 60 messages each. The Clear chat button wipes it after one confirm.
+- The password token stays in localStorage under `sparky_token`. The password itself is never saved on the device.
