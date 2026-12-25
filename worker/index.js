@@ -46,6 +46,8 @@ const MAX_MODEL_TRIES = 4;
 
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60000;
+const LOGIN_RATE_LIMIT = 10;
+const LOGIN_RATE_WINDOW_MS = 60000;
 const BUILD_RATE_LIMIT = 5;
 const BUILD_RATE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -188,6 +190,7 @@ function cleanReply(text, mode) {
 let cachedModel = null;
 let rateBuckets = new Map();
 let buildBuckets = new Map();
+let loginBuckets = new Map();
 
 function corsHeaders() {
   return {
@@ -332,6 +335,10 @@ async function handleLogin(request, env, headers) {
   }
   const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";
   if (!pass) return appError("password_not_set_up", 200, headers);
+  const loginIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (rateLimitedIn(loginBuckets, loginIp, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS)) {
+    return appError("too_many", 429, headers, "Too many tries. Wait a minute and try again.");
+  }
   const given = typeof body.password === "string" ? body.password : "";
   if (!given || !timingSafeEqualStr(given, pass)) {
     return appError("wrong_password", 401, headers);
@@ -745,6 +752,7 @@ async function callGroq(key, model, mode, messages, memoryText) {
 async function askGroq(key, env, mode, messages, memoryText) {
   const candidates = await modelCandidates(key, env);
   const tries = Math.min(candidates.length, MAX_MODEL_TRIES);
+  let sawBusy = false;
   for (let i = 0; i < tries; i++) {
     const model = candidates[i];
     const attempt = await callGroq(key, model, mode, messages, memoryText);
@@ -752,10 +760,14 @@ async function askGroq(key, env, mode, messages, memoryText) {
       cachedModel = model;
       return { reply: attempt.reply };
     }
-    if (attempt.error === "busy") return { error: "busy" };
+    // One model can be out of quota while the next one still works.
+    if (attempt.error === "busy") {
+      sawBusy = true;
+      continue;
+    }
     if (attempt.error !== "model") return { error: "failed" };
   }
-  return { error: "failed" };
+  return { error: sawBusy ? "busy" : "failed" };
 }
 
 // ---- Build mode helpers ----
@@ -1073,6 +1085,7 @@ async function handleChat(request, env, headers) {
     let text = item.content.trim();
     if (!text) continue;
     if (item.role === "user") text = text.slice(0, textLimit);
+    else text = text.slice(0, 4000);
     clean.push({ role: item.role, content: text });
   }
   const messages = clean.slice(-MAX_MESSAGES);
@@ -1128,7 +1141,7 @@ async function handleChat(request, env, headers) {
     reply = tagged.reply;
   }
   if (!reply) return appError("failed", 200, headers);
-  if (reply.indexOf("[remember:") >= 0) {
+  if (/\[remember:/i.test(reply)) {
     const taken = takeRemembered(reply);
     reply = taken.reply;
     if (taken.items.length > 0 && rememberAllowed(messages[messages.length - 1].content)) {

@@ -705,7 +705,8 @@
           lockInput.focus();
           return;
         }
-        lockError.textContent = OFFLINE_LOCK;
+        lockError.textContent =
+          (data && typeof data.message === "string" && data.message) || OFFLINE_LOCK;
       })
       .catch(function () {
         lockBtn.disabled = false;
