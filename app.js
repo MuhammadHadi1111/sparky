@@ -6,12 +6,15 @@
 
   var MAX_LEN_CHAT = 1000;
   var MAX_LEN_CODE = 3000;
+  var MAX_LEN_BUILD = 1000;
   var HISTORY_LIMIT = 12;
   var TIMEOUT_MS = 50000;
+  var TIMEOUT_BUILD_MS = 65000;
 
   var WELCOME = "Hi! I am Sparky. Ask me anything about computers, code or your lessons.";
   var NOT_CONNECTED = "I am not connected yet. The next step turns on my brain.";
   var THINKING = "Sparky is thinking...";
+  var BUILDING = "Sparky is building...";
   var OFFLINE = "I need internet to think. Check your connection and try again.";
   var BUSY = "I am busy right now. Try again in a minute.";
   var FAILED = "I could not think right now. Please try again.";
@@ -19,7 +22,8 @@
   var HINTS = {
     chat: "Ask me anything about computers or code...",
     code: "Say what you want to build, or paste an error...",
-    lessons: "What lesson are you working on?"
+    lessons: "What lesson are you working on?",
+    build: "Describe the small app or page you want me to build..."
   };
 
   var chat = document.getElementById("chat");
@@ -33,6 +37,12 @@
   var history = [];
   var waiting = false;
   var requestId = 0;
+
+  function maxLenFor(m) {
+    if (m === "code") return MAX_LEN_CODE;
+    if (m === "build") return MAX_LEN_BUILD;
+    return MAX_LEN_CHAT;
+  }
 
   function scrollToBottom() {
     chat.scrollTop = chat.scrollHeight;
@@ -69,7 +79,7 @@
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
     input.placeholder = HINTS[mode] || HINTS.chat;
-    input.maxLength = mode === "code" ? MAX_LEN_CODE : MAX_LEN_CHAT;
+    input.maxLength = maxLenFor(mode);
   }
 
   function errorText(data) {
@@ -85,8 +95,13 @@
     waiting = true;
     sendBtn.disabled = true;
     var myId = ++requestId;
+    var requestMode = mode;
 
-    var replyEl = addMessage("bot", "Sparky", THINKING);
+    var replyEl = addMessage(
+      "bot",
+      "Sparky",
+      requestMode === "build" ? BUILDING : THINKING
+    );
     var wrap = replyEl.parentNode;
     wrap.classList.add("is-thinking");
 
@@ -112,7 +127,7 @@
     }
 
     var payload = {
-      mode: mode,
+      mode: requestMode,
       messages: history.slice(-HISTORY_LIMIT)
     };
 
@@ -121,7 +136,7 @@
     if (ctrl) {
       timer = setTimeout(function () {
         ctrl.abort();
-      }, TIMEOUT_MS);
+      }, requestMode === "build" ? TIMEOUT_BUILD_MS : TIMEOUT_MS);
     }
 
     fetch(API_URL, {
@@ -168,7 +183,7 @@
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     if (waiting) return;
-    var limit = mode === "code" ? MAX_LEN_CODE : MAX_LEN_CHAT;
+    var limit = maxLenFor(mode);
     var text = input.value.trim().slice(0, limit);
     if (!text) {
       input.focus();
