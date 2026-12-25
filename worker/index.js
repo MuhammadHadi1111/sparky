@@ -39,8 +39,27 @@ const SYSTEM_RULES = [
   "Keep answers under about 180 words unless he asks for more.",
   "Never ask for passwords, API keys, phone numbers, addresses or bank details.",
   "If he shares a password, key, phone number, address or bank detail, tell him kindly not to and do not repeat it.",
-  "If you are unsure, say so."
+  "If you are unsure, say so.",
+  "Write plain text only. Do not use markdown: no asterisks, no **bold**, no # headings, no tables, no star bullets.",
+  "For a list of steps, write each step on its own line as 1. 2. 3.",
+  "Use commas and round brackets for small notes, for example: a resistor (measured in ohms) slows the current.",
+  "Keep code inside a code block only in code mode. In other modes, write code in one line or short lines without backticks."
 ];
+
+// Remove markdown symbols from the reply so Sparky's text stays clean on the page.
+function cleanReply(text) {
+  let out = String(text || "");
+  out = out.replace(/```[a-zA-Z0-9_-]*\n?/g, "");
+  out = out.replace(/\*\*/g, "");
+  out = out.replace(/__/g, "");
+  out = out.replace(/^[ \t]{0,3}#{1,6}[ \t]*/gm, "");
+  out = out.replace(/^\s*\*\s+/gm, "- ");
+  out = out.replace(/`([^`\n]+)`/g, "$1");
+  out = out.replace(/\*([^*\n]+)\*/g, "$1");
+  out = out.replace(/[ \t]+$/gm, "");
+  out = out.replace(/\n{3,}/g, "\n\n");
+  return out.trim();
+}
 
 // In-memory state. It lasts while this worker copy is warm.
 let cachedModel = null;
@@ -209,7 +228,7 @@ async function callGroq(key, model, mode, messages) {
         ? choice.message.content.trim()
         : "";
     if (!content) return { error: "failed" };
-    return { ok: true, reply: content };
+    return { ok: true, reply: cleanReply(content) };
   } catch (e) {
     return { error: "failed" };
   } finally {
