@@ -20,6 +20,8 @@ import { handleTeach, loadLessons, teachBlock } from "./teach.js";
 
 const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions";
+const CEREBRAS_MODEL_DEFAULT = "qwen-3.8-27b";
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const PREFERRED_MODELS = [
   "qwen/qwen3.8-27b",
@@ -675,7 +677,7 @@ async function modelCandidates(key, env) {
   return order;
 }
 
-async function callGroq(key, model, mode, messages, memoryText) {
+async function callGroq(url, key, model, mode, messages, memoryText) {
   const isBuild = mode === "build";
   const isCode = mode === "code";
   const maxTokens = isBuild ? MAX_TOKENS_BUILD : isCode ? MAX_TOKENS_CODE : MAX_TOKENS_CHAT;
@@ -692,7 +694,7 @@ async function callGroq(key, model, mode, messages, memoryText) {
   let system = rulesFor(mode);
   if (memoryText) system += "\n\n" + memoryText;
   try {
-    const res = await fetch(GROQ_URL, {
+    const res = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -750,12 +752,20 @@ async function callGroq(key, model, mode, messages, memoryText) {
 }
 
 async function askGroq(key, env, mode, messages, memoryText) {
+  // Cerebras first when its key is set. Any error falls back to Groq below.
+  const cbKey = env && env.CEREBRAS_API_KEY ? String(env.CEREBRAS_API_KEY).trim() : "";
+  if (cbKey) {
+    const cbModel =
+      env && env.CEREBRAS_MODEL ? String(env.CEREBRAS_MODEL).trim() || CEREBRAS_MODEL_DEFAULT : CEREBRAS_MODEL_DEFAULT;
+    const cb = await callGroq(CEREBRAS_URL, cbKey, cbModel, mode, messages, memoryText);
+    if (cb.ok) return { reply: cb.reply };
+  }
   const candidates = await modelCandidates(key, env);
   const tries = Math.min(candidates.length, MAX_MODEL_TRIES);
   let sawBusy = false;
   for (let i = 0; i < tries; i++) {
     const model = candidates[i];
-    const attempt = await callGroq(key, model, mode, messages, memoryText);
+    const attempt = await callGroq(GROQ_URL, key, model, mode, messages, memoryText);
     if (attempt.ok) {
       cachedModel = model;
       return { reply: attempt.reply };
@@ -1172,6 +1182,7 @@ export default {
           keySet: Boolean(key),
           buildReady: Boolean(env && env.GITHUB_TOKEN),
           gmailSet: Boolean(gmailConfig(env)),
+          cerebrasSet: Boolean(env && env.CEREBRAS_API_KEY),
           githubReadSet: Boolean(githubReadToken(env)),
           passwordSet: Boolean(pass)
         },
