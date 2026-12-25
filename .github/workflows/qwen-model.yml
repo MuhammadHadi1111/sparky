@@ -1,0 +1,35 @@
+name: Qwen model
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.event.head_commit.message == 'Add qwen workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Put qwen first
+        run: |
+          python3 - <<'PY'
+          p = 'worker/index.js'
+          s = open(p, encoding='utf-8').read()
+          old = 'const PREFERRED_MODELS = [\n  "openai/gpt-oss-120b",\n  "openai/gpt-oss-20b",\n  "llama-3.3-70b-versatile"\n];'
+          new = 'const PREFERRED_MODELS = [\n  "qwen/qwen3.8-27b",\n  "openai/gpt-oss-120b",\n  "openai/gpt-oss-20b",\n  "llama-3.3-70b-versatile"\n];'
+          assert old in s
+          s = s.replace(old, new)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('patched', len(s))
+          PY
+          node --check worker/index.js
+      - name: Commit
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add worker/index.js
+          git rm -q .github/workflows/qwen-model.yml
+          git commit -m "Use qwen model first in Sparky"
+          git push
