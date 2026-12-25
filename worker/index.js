@@ -22,6 +22,7 @@ const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const PREFERRED_MODELS = [
+  "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
   "llama-3.3-70b-versatile"
