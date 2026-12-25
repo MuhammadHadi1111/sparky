@@ -1,0 +1,103 @@
+name: Sparky build model
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.event.head_commit.message == 'Add build model workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch worker
+        run: |
+          python3 - <<'PY'
+          p = 'worker/index.js'
+          s = open(p, encoding='utf-8').read()
+
+          old = 'const CF_AI_MODEL_DEFAULT = "@cf/qwen/qwen3-30b-a3b-fp8";'
+          new = 'const CF_AI_MODEL_DEFAULT = "@cf/qwen/qwen3-30b-a3b-fp8";\n// Build mode uses the bigger Qwen model on Cloudflare for better code.\nconst CF_AI_BUILD_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";\nconst CF_AI_BUILD_REASONING = "low";\nconst GROQ_TIMEOUT_BUILD_BIG_MS = 90000;'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '''async function callGroq(url, key, model, mode, messages, memoryText) {
+            const isBuild = mode === "build";
+            const isCode = mode === "code";
+            const maxTokens = isBuild ? MAX_TOKENS_BUILD : isCode ? MAX_TOKENS_CODE : MAX_TOKENS_CHAT;
+            const timeoutMs = isBuild
+              ? GROQ_TIMEOUT_BUILD_MS
+              : isCode
+                ? GROQ_TIMEOUT_CODE_MS
+                : GROQ_TIMEOUT_MS;'''
+          new = '''async function callGroq(url, key, model, mode, messages, memoryText, reasoning) {
+            const isBuild = mode === "build";
+            const isCode = mode === "code";
+            const maxTokens = isBuild ? MAX_TOKENS_BUILD : isCode ? MAX_TOKENS_CODE : MAX_TOKENS_CHAT;
+            const timeoutMs = isBuild
+              ? reasoning
+                ? GROQ_TIMEOUT_BUILD_BIG_MS
+                : GROQ_TIMEOUT_BUILD_MS
+              : isCode
+                ? GROQ_TIMEOUT_CODE_MS
+                : GROQ_TIMEOUT_MS;'''
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '''      body: JSON.stringify({
+                  model: model,
+                  messages: [{ role: "system", content: system }].concat(messages),
+                  max_tokens: maxTokens,
+                  temperature: temperature
+                }),'''
+          new = '''      body: JSON.stringify(
+                  Object.assign(
+                    {
+                      model: model,
+                      messages: [{ role: "system", content: system }].concat(messages),
+                      max_tokens: maxTokens,
+                      temperature: temperature
+                    },
+                    reasoning ? { reasoning_effort: reasoning } : {}
+                  )
+                ),'''
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '''    const cfUrl = CF_AI_BASE + cfAccount + "/ai/v1/chat/completions";
+              const cf = await callGroq(cfUrl, cfToken, cfModel, mode, messages, memoryText);
+              if (cf.ok) return { reply: cf.reply };
+            }'''
+          new = '''    const cfUrl = CF_AI_BASE + cfAccount + "/ai/v1/chat/completions";
+              // Build mode tries the bigger Qwen model first, then the normal one.
+              const cfModels = [cfModel];
+              if (mode === "build") {
+                const bigModel =
+                  env && env.CLOUDFLARE_AI_BUILD_MODEL
+                    ? String(env.CLOUDFLARE_AI_BUILD_MODEL).trim() || CF_AI_BUILD_MODEL_DEFAULT
+                    : CF_AI_BUILD_MODEL_DEFAULT;
+                if (cfModels.indexOf(bigModel) < 0) cfModels.unshift(bigModel);
+              }
+              for (let i = 0; i < cfModels.length; i++) {
+                const useBig = mode === "build" && cfModels[i] === CF_AI_BUILD_MODEL_DEFAULT;
+                const cf = await callGroq(cfUrl, cfToken, cfModels[i], mode, messages, memoryText, useBig ? CF_AI_BUILD_REASONING : "");
+                if (cf.ok) return { reply: cf.reply };
+              }
+            }'''
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          open(p, 'w', encoding='utf-8').write(s)
+          print('worker patched', len(s))
+          PY
+          node --check worker/index.js
+      - name: Commit
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add worker/index.js
+          git rm -q .github/workflows/sparky-build-model.yml
+          git commit -m "Use bigger Qwen model for Sparky Build mode"
+          git push
