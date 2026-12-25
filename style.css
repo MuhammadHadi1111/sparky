@@ -104,21 +104,23 @@ body {
 /* Mode buttons */
 .modes {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   padding: 6px 16px 12px;
 }
 
 .mode {
   flex: 1 1 0;
   min-width: 0;
-  padding: 10px 6px;
+  padding: 9px 4px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
   color: var(--muted);
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.2;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
