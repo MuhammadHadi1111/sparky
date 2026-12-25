@@ -1,0 +1,117 @@
+name: Sparky QA fixes
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.event.head_commit.message == 'Add QA fix workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch files
+        run: |
+          python3 - <<'PY'
+          p = 'worker/index.js'
+          s = open(p, encoding='utf-8').read()
+
+          old = 'const RATE_LIMIT = 20;\nconst RATE_WINDOW_MS = 60000;'
+          new = 'const RATE_LIMIT = 20;\nconst RATE_WINDOW_MS = 60000;\nconst LOGIN_RATE_LIMIT = 10;\nconst LOGIN_RATE_WINDOW_MS = 60000;'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = 'let cachedModel = null;\nlet rateBuckets = new Map();\nlet buildBuckets = new Map();'
+          new = 'let cachedModel = null;\nlet rateBuckets = new Map();\nlet buildBuckets = new Map();\nlet loginBuckets = new Map();'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '  const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";\n  if (!pass) return appError("password_not_set_up", 200, headers);\n  const given = typeof body.password === "string" ? body.password : "";'
+          new = '  const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";\n  if (!pass) return appError("password_not_set_up", 200, headers);\n  const loginIp = request.headers.get("CF-Connecting-IP") || "unknown";\n  if (rateLimitedIn(loginBuckets, loginIp, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS)) {\n    return appError("too_many", 429, headers, "Too many tries. Wait a minute and try again.");\n  }\n  const given = typeof body.password === "string" ? body.password : "";'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '''async function askGroq(key, env, mode, messages, memoryText) {
+            const candidates = await modelCandidates(key, env);
+            const tries = Math.min(candidates.length, MAX_MODEL_TRIES);
+            for (let i = 0; i < tries; i++) {
+              const model = candidates[i];
+              const attempt = await callGroq(key, model, mode, messages, memoryText);
+              if (attempt.ok) {
+                cachedModel = model;
+                return { reply: attempt.reply };
+              }
+              if (attempt.error === "busy") return { error: "busy" };
+              if (attempt.error !== "model") return { error: "failed" };
+            }
+            return { error: "failed" };
+          }'''
+          old = '\n'.join(l[10:] if l.startswith('          ') else l for l in old.split('\n'))
+          new = '''async function askGroq(key, env, mode, messages, memoryText) {
+            const candidates = await modelCandidates(key, env);
+            const tries = Math.min(candidates.length, MAX_MODEL_TRIES);
+            let sawBusy = false;
+            for (let i = 0; i < tries; i++) {
+              const model = candidates[i];
+              const attempt = await callGroq(key, model, mode, messages, memoryText);
+              if (attempt.ok) {
+                cachedModel = model;
+                return { reply: attempt.reply };
+              }
+              // One model can be out of quota while the next one still works.
+              if (attempt.error === "busy") {
+                sawBusy = true;
+                continue;
+              }
+              if (attempt.error !== "model") return { error: "failed" };
+            }
+            return { error: sawBusy ? "busy" : "failed" };
+          }'''
+          new = '\n'.join(l[10:] if l.startswith('          ') else l for l in new.split('\n'))
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '    if (item.role === "user") text = text.slice(0, textLimit);\n    clean.push({ role: item.role, content: text });'
+          new = '    if (item.role === "user") text = text.slice(0, textLimit);\n    else text = text.slice(0, 4000);\n    clean.push({ role: item.role, content: text });'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '  if (reply.indexOf("[remember:") >= 0) {'
+          new = '  if (/\\[remember:/i.test(reply)) {'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          open(p, 'w', encoding='utf-8').write(s)
+          print('worker patched', len(s))
+
+          p = 'app.js'
+          s = open(p, encoding='utf-8').read()
+          old = '        lockError.textContent = OFFLINE_LOCK;\n      })\n      .catch(function () {\n        lockBtn.disabled = false;\n        lockError.textContent = OFFLINE_LOCK;\n      });'
+          new = '        lockError.textContent =\n          (data && typeof data.message === "string" && data.message) || OFFLINE_LOCK;\n      })\n      .catch(function () {\n        lockBtn.disabled = false;\n        lockError.textContent = OFFLINE_LOCK;\n      });'
+          assert old in s
+          s = s.replace(old, new, 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('app patched', len(s))
+
+          p = 'sw.js'
+          s = open(p, encoding='utf-8').read()
+          old = 'var CACHE_NAME = "sparky-v3";'
+          new = 'var CACHE_NAME = "sparky-v4";'
+          assert old in s
+          s = s.replace(old, new, 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('sw patched', len(s))
+          PY
+          node --check worker/index.js
+          node --check app.js
+          node --check sw.js
+      - name: Commit fixes
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add worker/index.js app.js sw.js
+          git rm -q .github/workflows/qa-fix.yml
+          git commit -m "Fix small bugs in Sparky and add login limit"
+          git push
