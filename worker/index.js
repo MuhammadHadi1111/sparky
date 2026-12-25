@@ -25,6 +25,10 @@ const CEREBRAS_MODEL_DEFAULT = "qwen-3.8-27b";
 const CF_AI_BASE = "https://api.cloudflare.com/client/v4/accounts/";
 const CF_ACCOUNT_DEFAULT = "ef65002e73e472ff0b82e38af39f5b58";
 const CF_AI_MODEL_DEFAULT = "@cf/qwen/qwen3-30b-a3b-fp8";
+// Build mode uses the bigger Qwen model on Cloudflare for better code.
+const CF_AI_BUILD_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
+const CF_AI_BUILD_REASONING = "low";
+const GROQ_TIMEOUT_BUILD_BIG_MS = 90000;
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const PREFERRED_MODELS = [
   "qwen/qwen3.8-27b",
@@ -680,12 +684,14 @@ async function modelCandidates(key, env) {
   return order;
 }
 
-async function callGroq(url, key, model, mode, messages, memoryText) {
+async function callGroq(url, key, model, mode, messages, memoryText, reasoning) {
   const isBuild = mode === "build";
   const isCode = mode === "code";
   const maxTokens = isBuild ? MAX_TOKENS_BUILD : isCode ? MAX_TOKENS_CODE : MAX_TOKENS_CHAT;
   const timeoutMs = isBuild
-    ? GROQ_TIMEOUT_BUILD_MS
+    ? reasoning
+      ? GROQ_TIMEOUT_BUILD_BIG_MS
+      : GROQ_TIMEOUT_BUILD_MS
     : isCode
       ? GROQ_TIMEOUT_CODE_MS
       : GROQ_TIMEOUT_MS;
@@ -703,12 +709,17 @@ async function callGroq(url, key, model, mode, messages, memoryText) {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key
       },
-      body: JSON.stringify({
-        model: model,
-        messages: [{ role: "system", content: system }].concat(messages),
-        max_tokens: maxTokens,
-        temperature: temperature
-      }),
+      body: JSON.stringify(
+        Object.assign(
+          {
+            model: model,
+            messages: [{ role: "system", content: system }].concat(messages),
+            max_tokens: maxTokens,
+            temperature: temperature
+          },
+          reasoning ? { reasoning_effort: reasoning } : {}
+        )
+      ),
       signal: ctrl.signal
     });
 
@@ -763,8 +774,20 @@ async function askGroq(key, env, mode, messages, memoryText) {
     const cfModel =
       env && env.CLOUDFLARE_AI_MODEL ? String(env.CLOUDFLARE_AI_MODEL).trim() || CF_AI_MODEL_DEFAULT : CF_AI_MODEL_DEFAULT;
     const cfUrl = CF_AI_BASE + cfAccount + "/ai/v1/chat/completions";
-    const cf = await callGroq(cfUrl, cfToken, cfModel, mode, messages, memoryText);
-    if (cf.ok) return { reply: cf.reply };
+    // Build mode tries the bigger Qwen model first, then the normal one.
+    const cfModels = [cfModel];
+    if (mode === "build") {
+      const bigModel =
+        env && env.CLOUDFLARE_AI_BUILD_MODEL
+          ? String(env.CLOUDFLARE_AI_BUILD_MODEL).trim() || CF_AI_BUILD_MODEL_DEFAULT
+          : CF_AI_BUILD_MODEL_DEFAULT;
+      if (cfModels.indexOf(bigModel) < 0) cfModels.unshift(bigModel);
+    }
+    for (let i = 0; i < cfModels.length; i++) {
+      const useBig = mode === "build" && cfModels[i] === CF_AI_BUILD_MODEL_DEFAULT;
+      const cf = await callGroq(cfUrl, cfToken, cfModels[i], mode, messages, memoryText, useBig ? CF_AI_BUILD_REASONING : "");
+      if (cf.ok) return { reply: cf.reply };
+    }
   }
   // Cerebras next when its key is set. Any error falls back to Groq below.
   const cbKey = env && env.CEREBRAS_API_KEY ? String(env.CEREBRAS_API_KEY).trim() : "";
