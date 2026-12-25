@@ -39,6 +39,8 @@
       <button class="mode" type="button" data-mode="build" aria-pressed="false">Build</button>
     </nav>
 
+    <p id="offlineNote" class="offline-note" role="status" hidden>You are offline. Saved history is shown. Sparky needs internet to answer.</p>
+
     <main id="chat" class="chat" role="log" aria-live="polite">
       <div class="msg bot">
         <span class="who">Sparky</span>
@@ -82,6 +84,7 @@
     </form>
   </div>
 
+  <script src="history.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
