@@ -1,0 +1,52 @@
+name: Restore worker index
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.event.head_commit.message == 'Add restore workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore and patch
+        run: |
+          git show 81ae491:worker/index.js > worker/index.js
+          python3 - <<'PY'
+          p = 'worker/index.js'
+          s = open(p, encoding='utf-8').read()
+          old_rule = '  "To remember a lesson, progress or project for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for lessons, progress and projects. Never put private details in it.",'
+          new_rule = '  "To remember something about him for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for a lesson he learned, his progress or his project. Never use it for normal answers, facts, jokes, recipes, products or small talk. Never put private details in it.",'
+          assert old_rule in s
+          s = s.replace(old_rule, new_rule)
+          old_re = r'const REMEMBER_RE = /^[ \t]*\[remember:\s*([^\]\n|]+?)\s*\|\s*([^\]\n]+?)\s*\][ \t]*$/gim;'
+          new_re = r'''const REMEMBER_RE = /\[remember:\s*([^\]\n|]+?)\s*\|\s*([^\]\n]+?)\s*\]/gi;
+          
+          const REMEMBER_ALLOW_RE = /\b(remember|my project|my goal|my progress|i learned|i finished|i built|i made|i started|i am learning|i'm learning|i completed|i am working on|i'm working on|my app|my website|my plan|today i)\b/i;
+          
+          function rememberAllowed(userText) {
+            return REMEMBER_ALLOW_RE.test(String(userText || ""));
+          }'''
+          assert old_re in s
+          s = s.replace(old_re, new_re)
+          old_save = '    if (taken.items.length > 0) await saveRemembered(env, taken.items);'
+          new_save = '''    if (taken.items.length > 0 && rememberAllowed(messages[messages.length - 1].content)) {
+            await saveRemembered(env, taken.items);
+          }'''
+          assert old_save in s
+          s = s.replace(old_save, new_save)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('patched', len(s))
+          PY
+          node --check worker/index.js
+      - name: Commit fix
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add worker/index.js
+          git rm -q .github/workflows/restore-index.yml
+          git commit -m "Keep memory tags out of replies and save only real notes"
+          git push
