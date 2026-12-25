@@ -1,15 +1,48 @@
 # Sparky worker
 
-This worker gives Sparky his brain. It calls Groq with a free key. The key stays in Cloudflare as a Worker secret. Never put the key in a file.
+This worker gives Sparky his brain. It calls Groq with a free key. All keys and the app password stay in Cloudflare as Worker secrets. Never put them in a file.
 
-1. Make a free key at https://console.groq.com/keys
-2. Open this `worker` folder and run these 2 commands. When the first command asks for the value, paste the key.
+## Secrets
+
+Set these in the Cloudflare dashboard (Worker sparky -> Settings -> Variables and Secrets -> Add) or with wrangler:
+
+- GROQ_API_KEY: free key from https://console.groq.com/keys
+- GITHUB_TOKEN: fine-grained token with Contents read and write on MuhammadHadi1111/sparky-builds (needed for Build mode).
+- SPARKY_PASSWORD: the one password for the whole app. The page asks for it once per device.
+
+With wrangler:
 
 ```
 npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put GITHUB_TOKEN
+npx wrangler secret put SPARKY_PASSWORD
 npx wrangler deploy
 ```
 
-The page talks to `https://sparky.muhammadfha86.workers.dev/api/chat`.
+## Memory database (D1)
+
+Sparky keeps small memory notes in a free Cloudflare D1 database named `sparky-db`.
+
+1. In the Cloudflare dashboard open Storage and Databases -> D1 -> Create database. Name it `sparky-db`.
+2. Open `sparky-db` -> Console. Copy the text of `worker/schema.sql`, paste it and run it. This makes the `memory` table.
+3. Open Worker `sparky` -> Settings -> Bindings -> Add -> D1 database. Set the variable name to `DB` and pick `sparky-db`. Save.
+4. Run `npx wrangler deploy` again after you change a secret or a binding.
+
+You can also make the table from the worker folder:
+
+```
+npx wrangler d1 execute sparky-db --remote --file schema.sql
+```
 
 Optional: add a Worker variable or secret named `GROQ_MODEL` to pick one model. If it is not set, the worker picks a free Groq model by itself.
+
+## Routes
+
+- GET /health: open. Shows ok, keySet, buildReady and passwordSet.
+- POST /api/login: body {"password": "..."}. Returns a signed token.
+- POST /api/chat: needs header X-Sparky-Token. Body {mode, messages}.
+- GET /api/memory: needs header X-Sparky-Token. Lists notes.
+- POST /api/memory: needs header X-Sparky-Token. Body {title, text}.
+- DELETE /api/memory?id=...: needs header X-Sparky-Token. Deletes one note.
+
+The page talks to `https://sparky.muhammadfha86.workers.dev`.
