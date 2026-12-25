@@ -138,6 +138,22 @@ body {
   box-shadow: 0 0 14px rgba(94, 234, 212, 0.12);
 }
 
+/* Offline note */
+.offline-note {
+  margin: 0 16px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 8px;
+  background: rgba(94, 234, 212, 0.08);
+  color: var(--accent);
+  font-size: 12px;
+  text-align: center;
+}
+
+.offline-note[hidden] {
+  display: none;
+}
+
 /* Chat area */
 .chat {
   flex: 1 1 auto;
