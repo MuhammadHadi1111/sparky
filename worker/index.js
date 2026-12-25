@@ -1,6 +1,21 @@
 // Sparky worker: one fetch handler, no build step.
 // Keys and the app password live only in Worker secrets. Never put them in this file.
-// Secrets: GROQ_API_KEY, GITHUB_TOKEN, SPARKY_PASSWORD. Binding: DB (D1 database sparky-db).
+// Secrets: GROQ_API_KEY, GITHUB_TOKEN, GITHUB_READ_TOKEN, SPARKY_PASSWORD, GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET.
+// Binding: DB (D1 database sparky-db).
+
+import {
+  APP_MESSAGES,
+  gmailConfig,
+  githubReadToken,
+  handleAppsStatus,
+  handleGmailCallback,
+  handleGmailStart,
+  parseSlashCommand,
+  runAppCommand,
+  stripAppTags,
+  takeAppTag
+} from "./apps.js";
+
 
 const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
@@ -45,6 +60,7 @@ const MAX_MEMORY_TITLE = 80;
 const MAX_MEMORY_TEXT = 1000;
 const MAX_MEMORY_PROMPT_CHARS = 2000;
 
+
 const MESSAGES = {
   not_set_up: "I am not set up yet. My key is missing.",
   busy: "I am busy right now. Try again in a minute.",
@@ -69,6 +85,7 @@ const MESSAGES = {
   memory_text_missing: "Please write the note text.",
   memory_text_long: "That note is too long. Use 1000 characters or less.",
   memory_id_missing: "I do not know which note to delete."
+
 };
 
 const COMMON_RULES = [
@@ -81,7 +98,8 @@ const COMMON_RULES = [
   "Write plain text only. Do not use markdown: no asterisks for bold or italics, no # headings, no tables, no star bullets, no backticks and no code fences.",
   "For a list of steps, write each step on its own line as 1. 2. 3.",
   "Use commas and round brackets for small notes, for example: a resistor (measured in ohms) slows the current.",
-  "To remember a lesson, progress or project for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for lessons, progress and projects. Never put private details in it."
+  "To remember a lesson, progress or project for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for lessons, progress and projects. Never put private details in it.",
+  "To read his real Gmail or GitHub, write one tag on its own line and nothing else, in this exact form: [gmail: last 3], [gmail: unread], [gmail: read EMAIL_ID], [github: repos], [github: issues OWNER/REPO], [github: read OWNER/REPO PATH]. For a repo he names without the owner, use MuhammadHadi1111/REPO. To read a repo README, use [github: read MuhammadHadi1111/REPO README.md]. Never make up emails, repos, issues or files. When you write a tag, stop there; the worker will send the real data back to you to answer."
 ];
 
 const MODE_RULES = {
@@ -1000,6 +1018,29 @@ async function handleBuild(key, env, messages, headers, memoryText) {
   return handleBuildWrite(env, checked.value, headers);
 }
 
+const APP_FOLLOW_NOTE =
+  "Use only the data below to answer his last question in simple plain text. Do not write a [gmail: ...] or [github: ...] line. Do not make up emails, repos or issues.\n\n";
+
+async function appReply(env, cmd, key, mode, messages, memoryText) {
+  const data = await runAppCommand(env, cmd);
+  if (!data.ok) return { reply: data.message };
+  let reply = data.text;
+  if (key) {
+    const follow = await askGroq(
+      key,
+      env,
+      mode,
+      messages.concat([
+        { role: "assistant", content: "Let me check." },
+        { role: "user", content: APP_FOLLOW_NOTE + data.text }
+      ]),
+      memoryText
+    );
+    if (follow.reply) reply = follow.reply;
+  }
+  return { reply: stripAppTags(reply) };
+}
+
 async function handleChat(request, env, headers) {
   let body = null;
   try {
@@ -1051,6 +1092,15 @@ async function handleChat(request, env, headers) {
     return handleBuild(key, env, messages, headers, memoryText);
   }
 
+  const slash = parseSlashCommand(messages[messages.length - 1].content);
+  if (slash) {
+    if (rateLimited(ip)) return appError("busy", 200, headers);
+    if (slash.unknown) return json({ reply: APP_MESSAGES.apps_unknown }, 200, headers);
+    const cmdMemory = key ? memoryBlock(await loadMemory(env)) : "";
+    const answered = await appReply(env, slash, key, mode, messages, cmdMemory);
+    return json({ reply: answered.reply }, 200, headers);
+  }
+
   if (!key) return appError("not_set_up", 200, headers);
   if (rateLimited(ip)) return appError("busy", 200, headers);
 
@@ -1060,6 +1110,14 @@ async function handleChat(request, env, headers) {
   if (result.error) return appError("failed", 200, headers);
 
   let reply = result.reply;
+  const tagged = takeAppTag(reply);
+  if (tagged.cmd) {
+    const answered = await appReply(env, tagged.cmd, key, mode, messages, memoryText);
+    reply = answered.reply;
+  } else {
+    reply = tagged.reply;
+  }
+  if (!reply) return appError("failed", 200, headers);
   if (reply.indexOf("[remember:") >= 0) {
     const taken = takeRemembered(reply);
     reply = taken.reply;
@@ -1088,6 +1146,8 @@ export default {
           ok: true,
           keySet: Boolean(key),
           buildReady: Boolean(env && env.GITHUB_TOKEN),
+          gmailSet: Boolean(gmailConfig(env)),
+          githubReadSet: Boolean(githubReadToken(env)),
           passwordSet: Boolean(pass)
         },
         200,
@@ -1099,7 +1159,17 @@ export default {
     const isChat = path === "/api/chat";
     const isMemory = path === "/api/memory";
     const isLogin = path === "/api/login";
-    if (!isChat && !isMemory && !isLogin) {
+    const isAppsStatus = path === "/api/apps/status";
+    const isGmailStart = path === "/api/apps/gmail/start";
+    const isGmailCallback = path === "/api/apps/gmail/callback";
+
+    // Google sends the browser here with no app header. The signed state guards it.
+    if (isGmailCallback) {
+      if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, {});
+      return handleGmailCallback(request, env, url);
+    }
+
+    if (!isChat && !isMemory && !isLogin && !isAppsStatus && !isGmailStart) {
       return json({ error: "not_found" }, 404, cors);
     }
 
@@ -1112,6 +1182,9 @@ export default {
     if (isMemory && request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") {
       return json({ error: "method_not_allowed" }, 405, cors);
     }
+    if ((isAppsStatus || isGmailStart) && request.method !== "GET") {
+      return json({ error: "method_not_allowed" }, 405, cors);
+    }
 
     if (!allowed) {
       return appError("forbidden", 403, {});
@@ -1122,6 +1195,8 @@ export default {
     const denied = await checkAuth(request, env, cors);
     if (denied) return denied;
 
+    if (isAppsStatus) return handleAppsStatus(env, cors);
+    if (isGmailStart) return handleGmailStart(request, env, cors);
     if (isMemory) return handleMemory(request, env, url, cors);
     return handleChat(request, env, cors);
   }
