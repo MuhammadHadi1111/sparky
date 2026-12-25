@@ -38,6 +38,7 @@
       <button class="mode" type="button" data-mode="code" aria-pressed="false">Code help</button>
       <button class="mode" type="button" data-mode="lessons" aria-pressed="false">Lessons</button>
       <button class="mode" type="button" data-mode="build" aria-pressed="false">Build</button>
+      <button id="openTeach" class="mode" type="button">Teach</button>
     </nav>
 
     <p id="offlineNote" class="offline-note" role="status" hidden>You are offline. Saved history is shown. Sparky needs internet to answer.</p>
@@ -93,6 +94,23 @@
       </div>
       <p class="memory-hint">Try in chat: /gmail 3, /gmail unread, /github repos, /github issues MyGuard, /github read sparky README.md</p>
       <p id="appsStatus" class="memory-status" role="status"></p>
+    </div>
+  </section>
+
+  <section id="teachPanel" class="memory" hidden aria-label="Teach">
+    <div class="memory-box">
+      <div class="memory-top">
+        <h2>Teach</h2>
+        <button id="closeTeach" class="clear" type="button">Close</button>
+      </div>
+      <p class="memory-hint">Paste a good answer from Claude, ChatGPT or Void. Sparky saves it as a lesson and uses it later when it fits.</p>
+      <div id="teachList" class="memory-list"></div>
+      <form id="teachForm" class="memory-form" autocomplete="off">
+        <input id="teachQuestion" class="input" type="text" maxlength="500" placeholder="What did you ask?" aria-label="Question">
+        <textarea id="teachAnswer" class="input teach-answer" maxlength="6000" placeholder="Paste the good answer here" aria-label="Good answer" rows="8"></textarea>
+        <button class="send memory-save" type="submit">Save lesson</button>
+      </form>
+      <p id="teachStatus" class="memory-status" role="status"></p>
     </div>
   </section>
 
