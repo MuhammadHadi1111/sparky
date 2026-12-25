@@ -1,0 +1,57 @@
+name: Sparky cerebras
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    if: github.event.head_commit.message == 'Add cerebras workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch worker
+        run: |
+          python3 - <<'PY'
+          p = 'worker/index.js'
+          s = open(p, encoding='utf-8').read()
+
+          old = 'const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";'
+          new = 'const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";\nconst CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions";\nconst CEREBRAS_MODEL_DEFAULT = "qwen-3.8-27b";'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = 'async function callGroq(key, model, mode, messages, memoryText) {'
+          new = 'async function callGroq(url, key, model, mode, messages, memoryText) {'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '    const res = await fetch(GROQ_URL, {'
+          new = '    const res = await fetch(url, {'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = 'async function askGroq(key, env, mode, messages, memoryText) {\n  const candidates = await modelCandidates(key, env);\n  const tries = Math.min(candidates.length, MAX_MODEL_TRIES);\n  let sawBusy = false;\n  for (let i = 0; i < tries; i++) {\n    const model = candidates[i];\n    const attempt = await callGroq(key, model, mode, messages, memoryText);'
+          new = 'async function askGroq(key, env, mode, messages, memoryText) {\n  // Cerebras first when its key is set. Any error falls back to Groq below.\n  const cbKey = env && env.CEREBRAS_API_KEY ? String(env.CEREBRAS_API_KEY).trim() : "";\n  if (cbKey) {\n    const cbModel =\n      env && env.CEREBRAS_MODEL ? String(env.CEREBRAS_MODEL).trim() || CEREBRAS_MODEL_DEFAULT : CEREBRAS_MODEL_DEFAULT;\n    const cb = await callGroq(CEREBRAS_URL, cbKey, cbModel, mode, messages, memoryText);\n    if (cb.ok) return { reply: cb.reply };\n  }\n  const candidates = await modelCandidates(key, env);\n  const tries = Math.min(candidates.length, MAX_MODEL_TRIES);\n  let sawBusy = false;\n  for (let i = 0; i < tries; i++) {\n    const model = candidates[i];\n    const attempt = await callGroq(GROQ_URL, key, model, mode, messages, memoryText);'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          old = '          gmailSet: Boolean(gmailConfig(env)),'
+          new = '          gmailSet: Boolean(gmailConfig(env)),\n          cerebrasSet: Boolean(env && env.CEREBRAS_API_KEY),'
+          assert old in s
+          s = s.replace(old, new, 1)
+
+          open(p, 'w', encoding='utf-8').write(s)
+          print('worker patched', len(s))
+          PY
+          node --check worker/index.js
+      - name: Commit
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add worker/index.js
+          git rm -q .github/workflows/cerebras.yml
+          git commit -m "Use Cerebras Qwen first when its key is set"
+          git push
