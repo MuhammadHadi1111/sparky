@@ -27,6 +27,7 @@
         </div>
       </div>
       <div class="top-actions">
+        <button id="openApps" class="clear" type="button">Apps</button>
         <button id="openMemory" class="clear" type="button">Memory</button>
         <button id="clearChat" class="clear" type="button">Clear chat</button>
       </div>
@@ -71,6 +72,27 @@
         <button class="send memory-save" type="submit">Save note</button>
       </form>
       <p id="memoryStatus" class="memory-status" role="status"></p>
+    </div>
+  </section>
+
+  <section id="appsPanel" class="memory" hidden aria-label="Apps">
+    <div class="memory-box">
+      <div class="memory-top">
+        <h2>Apps</h2>
+        <button id="closeApps" class="clear" type="button">Close</button>
+      </div>
+      <p class="memory-hint">Sparky can read your Gmail and GitHub when you ask in chat. He never sends, deletes or changes anything.</p>
+      <div class="app-row">
+        <span class="app-name">Gmail</span>
+        <span id="gmailStatus" class="app-status">Not connected</span>
+      </div>
+      <button id="connectGmail" class="send app-connect" type="button" hidden>Connect Gmail</button>
+      <div class="app-row">
+        <span class="app-name">GitHub</span>
+        <span id="githubStatus" class="app-status">Not connected</span>
+      </div>
+      <p class="memory-hint">Try in chat: /gmail 3, /gmail unread, /github repos, /github issues MyGuard, /github read sparky README.md</p>
+      <p id="appsStatus" class="memory-status" role="status"></p>
     </div>
   </section>
 
