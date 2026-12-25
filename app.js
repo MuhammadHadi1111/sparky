@@ -21,7 +21,7 @@
   var NOT_CONNECTED = "I am not connected yet. The next step turns on my brain.";
   var THINKING = "Sparky is thinking...";
   var BUILDING = "Sparky is building...";
-  var OFFLINE = "I need internet to think. Check your connection and try again.";
+  var OFFLINE = "You are offline. Sparky needs internet to answer.";
   var BUSY = "I am busy right now. Try again in a minute.";
   var FAILED = "I could not think right now. Please try again.";
   var LOCK_PROMPT = "Enter the password to continue.";
@@ -32,6 +32,7 @@
   var MEMORY_EMPTY = "No notes yet. Sparky saves lessons and progress here.";
   var MEMORY_FAILED = "I could not load memory right now. Please try again.";
   var MEMORY_NEED_BOTH = "Write a short title and the note first.";
+  var CLEAR_CONFIRM = "Clear saved chat history on this device?";
 
   var HINTS = {
     chat: "Ask me anything about computers or code...",
@@ -40,12 +41,15 @@
     build: "Describe the small app or page you want me to build..."
   };
 
+  var H = window.SparkyHistory;
+
   var chat = document.getElementById("chat");
   var form = document.getElementById("sendForm");
   var input = document.getElementById("input");
   var sendBtn = form.querySelector(".send");
   var clearBtn = document.getElementById("clearChat");
   var modeBtns = document.querySelectorAll(".mode");
+  var offlineNote = document.getElementById("offlineNote");
 
   var openMemoryBtn = document.getElementById("openMemory");
   var memoryPanel = document.getElementById("memoryPanel");
@@ -67,6 +71,21 @@
   var history = [];
   var waiting = false;
   var requestId = 0;
+
+  function store() {
+    try {
+      return window.localStorage;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var saved = H.read(store());
+
+  function remember(modeName, role, content) {
+    saved = H.add(saved, modeName, role, content);
+    H.write(store(), saved);
+  }
 
   function maxLenFor(m) {
     if (m === "code") return MAX_LEN_CODE;
@@ -111,6 +130,10 @@
     showLock(LOCKED, true);
   }
 
+  function updateOffline() {
+    offlineNote.hidden = navigator.onLine !== false;
+  }
+
   function scrollToBottom() {
     chat.scrollTop = chat.scrollHeight;
   }
@@ -137,6 +160,22 @@
     addMessage("bot", "Sparky", WELCOME);
   }
 
+  function renderMode() {
+    chat.innerHTML = "";
+    var list = H.forMode(saved, mode);
+    if (list.length === 0) {
+      showWelcome();
+    } else {
+      for (var j = 0; j < list.length; j++) {
+        var item = list[j];
+        if (item.role === "user") addMessage("user", "You", item.content);
+        else addMessage("bot", "Sparky", item.content);
+      }
+    }
+    history = list.slice(-HISTORY_LIMIT);
+    scrollToBottom();
+  }
+
   function setMode(next) {
     mode = next;
     for (var i = 0; i < modeBtns.length; i++) {
@@ -147,6 +186,7 @@
     }
     input.placeholder = HINTS[mode] || HINTS.chat;
     input.maxLength = maxLenFor(mode);
+    if (!waiting) renderMode();
   }
 
   function errorText(data) {
@@ -158,7 +198,11 @@
     return FAILED;
   }
 
-  function ask() {
+  function restoreInput(text) {
+    if (text && !input.value) input.value = text;
+  }
+
+  function ask(sentText) {
     waiting = true;
     sendBtn.disabled = true;
     var myId = ++requestId;
@@ -178,10 +222,13 @@
       replyEl.textContent = text;
       scrollToBottom();
       if (isAnswer) {
-        history.push({ role: "assistant", content: text });
-        if (history.length > HISTORY_LIMIT * 2) {
-          history = history.slice(-HISTORY_LIMIT * 2);
+        if (requestMode === mode) {
+          history.push({ role: "assistant", content: text });
+          if (history.length > HISTORY_LIMIT * 2) {
+            history = history.slice(-HISTORY_LIMIT * 2);
+          }
         }
+        remember(requestMode, "assistant", text);
       }
       waiting = false;
       sendBtn.disabled = false;
@@ -190,6 +237,7 @@
 
     if (navigator.onLine === false) {
       finish(OFFLINE, false);
+      restoreInput(sentText);
       return;
     }
 
@@ -242,6 +290,7 @@
         if (timer) clearTimeout(timer);
         if (navigator.onLine === false) {
           finish(OFFLINE, false);
+          restoreInput(sentText);
         } else {
           finish(FAILED, false);
         }
@@ -470,17 +519,26 @@
       input.focus();
       return;
     }
+    if (navigator.onLine === false) {
+      addMessage("bot", "Sparky", OFFLINE);
+      input.focus();
+      return;
+    }
     addMessage("user", "You", text);
     input.value = "";
     history.push({ role: "user", content: text });
-    ask();
+    remember(mode, "user", text);
+    ask(text);
   });
 
   clearBtn.addEventListener("click", function () {
+    if (!window.confirm(CLEAR_CONFIRM)) return;
     requestId++;
     waiting = false;
     sendBtn.disabled = false;
     history = [];
+    saved = H.blank();
+    H.clear(store());
     chat.innerHTML = "";
     showWelcome();
   });
@@ -489,4 +547,15 @@
   if (getToken()) hideLock();
   else showLock(LOCK_PROMPT, true);
   checkHealth();
+  updateOffline();
+  window.addEventListener("online", updateOffline);
+  window.addEventListener("offline", updateOffline);
+
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").catch(function () {
+        // The page still works without the offline cache.
+      });
+    });
+  }
 })();
