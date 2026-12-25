@@ -456,6 +456,36 @@ body {
   font-size: 12px;
 }
 
+/* Apps panel */
+.app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.app-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.app-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.app-connect {
+  padding: 10px 16px;
+}
+
+.app-connect[hidden] {
+  display: none;
+}
+
 @media (min-width: 600px) {
   .top {
     padding: 18px 20px 12px;
