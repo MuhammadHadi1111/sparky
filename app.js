@@ -2,7 +2,13 @@
   "use strict";
 
   // Worker address. Change only this line if the worker address changes.
-  var API_URL = "https://sparky.muhammadfha86.workers.dev/api/chat";
+  var API_BASE = "https://sparky.muhammadfha86.workers.dev";
+  var API_URL = API_BASE + "/api/chat";
+  var MEMORY_URL = API_BASE + "/api/memory";
+  var LOGIN_URL = API_BASE + "/api/login";
+  var HEALTH_URL = API_BASE + "/health";
+
+  var TOKEN_KEY = "sparky_token";
 
   var MAX_LEN_CHAT = 1000;
   var MAX_LEN_CODE = 3000;
@@ -18,6 +24,14 @@
   var OFFLINE = "I need internet to think. Check your connection and try again.";
   var BUSY = "I am busy right now. Try again in a minute.";
   var FAILED = "I could not think right now. Please try again.";
+  var LOCK_PROMPT = "Enter the password to continue.";
+  var LOCKED = "This app is locked. Enter the password to continue.";
+  var WRONG_PASSWORD = "That password is not right. Try again.";
+  var NO_PASSWORD_SET = "The password is not set up yet. Ask Muhammad Hadi to set it up in Cloudflare.";
+  var OFFLINE_LOCK = "I need internet to check the password. Check your connection and try again.";
+  var MEMORY_EMPTY = "No notes yet. Sparky saves lessons and progress here.";
+  var MEMORY_FAILED = "I could not load memory right now. Please try again.";
+  var MEMORY_NEED_BOTH = "Write a short title and the note first.";
 
   var HINTS = {
     chat: "Ask me anything about computers or code...",
@@ -33,6 +47,22 @@
   var clearBtn = document.getElementById("clearChat");
   var modeBtns = document.querySelectorAll(".mode");
 
+  var openMemoryBtn = document.getElementById("openMemory");
+  var memoryPanel = document.getElementById("memoryPanel");
+  var closeMemoryBtn = document.getElementById("closeMemory");
+  var memoryList = document.getElementById("memoryList");
+  var memoryForm = document.getElementById("memoryForm");
+  var memoryTitle = document.getElementById("memoryTitle");
+  var memoryText = document.getElementById("memoryText");
+  var memoryStatus = document.getElementById("memoryStatus");
+
+  var lockEl = document.getElementById("lock");
+  var lockForm = document.getElementById("lockForm");
+  var lockInput = document.getElementById("lockPassword");
+  var lockBtn = document.getElementById("lockBtn");
+  var lockMsg = document.getElementById("lockMsg");
+  var lockError = document.getElementById("lockError");
+
   var mode = "chat";
   var history = [];
   var waiting = false;
@@ -42,6 +72,43 @@
     if (m === "code") return MAX_LEN_CODE;
     if (m === "build") return MAX_LEN_BUILD;
     return MAX_LEN_CHAT;
+  }
+
+  function getToken() {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function setToken(value) {
+    try {
+      if (value) localStorage.setItem(TOKEN_KEY, value);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch (e) {
+      // The lock screen still works for this visit when storage is blocked.
+    }
+  }
+
+  function showLock(message, canLogin) {
+    lockMsg.textContent = message || LOCK_PROMPT;
+    lockError.textContent = "";
+    lockForm.hidden = canLogin === false;
+    lockEl.hidden = false;
+    if (canLogin !== false) lockInput.focus();
+  }
+
+  function hideLock() {
+    lockEl.hidden = true;
+    lockError.textContent = "";
+    lockInput.value = "";
+  }
+
+  function handleLocked() {
+    setToken("");
+    memoryPanel.hidden = true;
+    showLock(LOCKED, true);
   }
 
   function scrollToBottom() {
@@ -141,7 +208,7 @@
 
     fetch(API_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Sparky-Token": getToken() },
       body: JSON.stringify(payload),
       signal: ctrl ? ctrl.signal : undefined
     })
@@ -158,7 +225,14 @@
       })
       .then(function (data) {
         if (timer) clearTimeout(timer);
-        if (data && typeof data.reply === "string" && data.reply && !data.error) {
+        if (data && data.error === "locked") {
+          handleLocked();
+          finish(errorText(data), false);
+        } else if (data && data.error === "password_not_set_up") {
+          setToken("");
+          showLock(NO_PASSWORD_SET, false);
+          finish(errorText(data), false);
+        } else if (data && typeof data.reply === "string" && data.reply && !data.error) {
           finish(data.reply, true);
         } else {
           finish(errorText(data), false);
@@ -171,6 +245,213 @@
         } else {
           finish(FAILED, false);
         }
+      });
+  }
+
+  // ---- Memory panel ----
+
+  function memoryRequest(query, options) {
+    var opts = options || {};
+    var headers = opts.headers || {};
+    headers["X-Sparky-Token"] = getToken();
+    opts.headers = headers;
+    return fetch(MEMORY_URL + query, opts).then(function (res) {
+      return res.json().catch(function () {
+        return null;
+      });
+    });
+  }
+
+  function memoryProblem(data, fallback) {
+    if (data && data.error === "locked") {
+      handleLocked();
+      return LOCKED;
+    }
+    if (data && data.error === "password_not_set_up") {
+      setToken("");
+      memoryPanel.hidden = true;
+      showLock(NO_PASSWORD_SET, false);
+      return NO_PASSWORD_SET;
+    }
+    if (data && typeof data.message === "string" && data.message) return data.message;
+    return fallback;
+  }
+
+  function setMemoryStatus(text) {
+    memoryStatus.textContent = text || "";
+  }
+
+  function renderMemory(notes) {
+    memoryList.innerHTML = "";
+    if (!notes || notes.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "memory-empty";
+      empty.textContent = MEMORY_EMPTY;
+      memoryList.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < notes.length; i++) {
+      var note = notes[i];
+      var item = document.createElement("div");
+      item.className = "memory-item";
+
+      var head = document.createElement("div");
+      head.className = "memory-head";
+      var title = document.createElement("strong");
+      title.textContent = note.title;
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "memory-del";
+      del.textContent = "Delete";
+      del.setAttribute("data-id", note.id);
+      del.addEventListener("click", function () {
+        deleteNote(this.getAttribute("data-id"));
+      });
+      head.appendChild(title);
+      head.appendChild(del);
+
+      var body = document.createElement("p");
+      body.textContent = note.text;
+
+      item.appendChild(head);
+      item.appendChild(body);
+      memoryList.appendChild(item);
+    }
+  }
+
+  function loadMemory() {
+    setMemoryStatus("Loading...");
+    memoryRequest("", { method: "GET" })
+      .then(function (data) {
+        if (data && Array.isArray(data.notes)) {
+          renderMemory(data.notes);
+          setMemoryStatus("");
+          return;
+        }
+        renderMemory([]);
+        setMemoryStatus(memoryProblem(data, MEMORY_FAILED));
+      })
+      .catch(function () {
+        renderMemory([]);
+        setMemoryStatus(MEMORY_FAILED);
+      });
+  }
+
+  function deleteNote(id) {
+    if (!id) return;
+    setMemoryStatus("Deleting...");
+    memoryRequest("?id=" + encodeURIComponent(id), { method: "DELETE" })
+      .then(function (data) {
+        if (data && data.ok) {
+          loadMemory();
+          return;
+        }
+        setMemoryStatus(memoryProblem(data, MEMORY_FAILED));
+      })
+      .catch(function () {
+        setMemoryStatus(MEMORY_FAILED);
+      });
+  }
+
+  openMemoryBtn.addEventListener("click", function () {
+    memoryPanel.hidden = false;
+    setMemoryStatus("");
+    loadMemory();
+  });
+
+  closeMemoryBtn.addEventListener("click", function () {
+    memoryPanel.hidden = true;
+  });
+
+  memoryForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var title = memoryTitle.value.trim();
+    var text = memoryText.value.trim();
+    if (!title || !text) {
+      setMemoryStatus(MEMORY_NEED_BOTH);
+      return;
+    }
+    setMemoryStatus("Saving...");
+    memoryRequest("", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: title, text: text })
+    })
+      .then(function (data) {
+        if (data && data.ok) {
+          memoryTitle.value = "";
+          memoryText.value = "";
+          setMemoryStatus("");
+          loadMemory();
+          return;
+        }
+        setMemoryStatus(memoryProblem(data, MEMORY_FAILED));
+      })
+      .catch(function () {
+        setMemoryStatus(MEMORY_FAILED);
+      });
+  });
+
+  // ---- Lock screen ----
+
+  lockForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var password = lockInput.value;
+    if (!password) {
+      lockInput.focus();
+      return;
+    }
+    lockError.textContent = "";
+    lockBtn.disabled = true;
+    fetch(LOGIN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: password })
+    })
+      .then(function (res) {
+        return res.json().catch(function () {
+          return null;
+        });
+      })
+      .then(function (data) {
+        lockBtn.disabled = false;
+        if (data && typeof data.token === "string" && data.token) {
+          setToken(data.token);
+          hideLock();
+          return;
+        }
+        if (data && data.error === "password_not_set_up") {
+          showLock(NO_PASSWORD_SET, false);
+          return;
+        }
+        if (data && data.error === "wrong_password") {
+          lockError.textContent = WRONG_PASSWORD;
+          lockInput.value = "";
+          lockInput.focus();
+          return;
+        }
+        lockError.textContent = OFFLINE_LOCK;
+      })
+      .catch(function () {
+        lockBtn.disabled = false;
+        lockError.textContent = OFFLINE_LOCK;
+      });
+  });
+
+  function checkHealth() {
+    fetch(HEALTH_URL)
+      .then(function (res) {
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && data.ok && data.passwordSet === false) {
+          setToken("");
+          memoryPanel.hidden = true;
+          showLock(NO_PASSWORD_SET, false);
+        }
+      })
+      .catch(function () {
+        // The lock screen stays as it is when the check cannot run.
       });
   }
 
@@ -205,4 +486,7 @@
   });
 
   setMode("chat");
+  if (getToken()) hideLock();
+  else showLock(LOCK_PROMPT, true);
+  checkHealth();
 })();
