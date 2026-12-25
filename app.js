@@ -4,9 +4,10 @@
   // Worker address. Change only this line if the worker address changes.
   var API_URL = "https://sparky.muhammadfha86.workers.dev/api/chat";
 
-  var MAX_LEN = 1000;
+  var MAX_LEN_CHAT = 1000;
+  var MAX_LEN_CODE = 3000;
   var HISTORY_LIMIT = 12;
-  var TIMEOUT_MS = 30000;
+  var TIMEOUT_MS = 50000;
 
   var WELCOME = "Hi! I am Sparky. Ask me anything about computers, code or your lessons.";
   var NOT_CONNECTED = "I am not connected yet. The next step turns on my brain.";
@@ -17,7 +18,7 @@
 
   var HINTS = {
     chat: "Ask me anything about computers or code...",
-    code: "Tell me about your code problem...",
+    code: "Say what you want to build, or paste an error...",
     lessons: "What lesson are you working on?"
   };
 
@@ -68,6 +69,7 @@
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
     input.placeholder = HINTS[mode] || HINTS.chat;
+    input.maxLength = mode === "code" ? MAX_LEN_CODE : MAX_LEN_CHAT;
   }
 
   function errorText(data) {
@@ -166,7 +168,8 @@
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     if (waiting) return;
-    var text = input.value.trim().slice(0, MAX_LEN);
+    var limit = mode === "code" ? MAX_LEN_CODE : MAX_LEN_CHAT;
+    var text = input.value.trim().slice(0, limit);
     if (!text) {
       input.focus();
       return;
