@@ -7,6 +7,8 @@
   var MEMORY_URL = API_BASE + "/api/memory";
   var LOGIN_URL = API_BASE + "/api/login";
   var HEALTH_URL = API_BASE + "/health";
+  var APPS_STATUS_URL = API_BASE + "/api/apps/status";
+  var GMAIL_START_URL = API_BASE + "/api/apps/gmail/start";
 
   var TOKEN_KEY = "sparky_token";
 
@@ -33,6 +35,12 @@
   var MEMORY_FAILED = "I could not load memory right now. Please try again.";
   var MEMORY_NEED_BOTH = "Write a short title and the note first.";
   var CLEAR_CONFIRM = "Clear saved chat history on this device?";
+  var APPS_CONNECTED = "Connected";
+  var APPS_NOT_CONNECTED = "Not connected";
+  var APPS_NOT_SET_UP = "Not set up yet";
+  var APPS_CHECKING = "Checking...";
+  var APPS_OPENING = "Opening Google sign in...";
+  var APPS_FAILED = "I could not check the apps right now. Please try again.";
 
   var HINTS = {
     chat: "Ask me anything about computers or code...",
@@ -59,6 +67,14 @@
   var memoryTitle = document.getElementById("memoryTitle");
   var memoryText = document.getElementById("memoryText");
   var memoryStatus = document.getElementById("memoryStatus");
+
+  var openAppsBtn = document.getElementById("openApps");
+  var appsPanel = document.getElementById("appsPanel");
+  var closeAppsBtn = document.getElementById("closeApps");
+  var gmailStatus = document.getElementById("gmailStatus");
+  var githubStatus = document.getElementById("githubStatus");
+  var connectGmailBtn = document.getElementById("connectGmail");
+  var appsStatus = document.getElementById("appsStatus");
 
   var lockEl = document.getElementById("lock");
   var lockForm = document.getElementById("lockForm");
@@ -127,6 +143,7 @@
   function handleLocked() {
     setToken("");
     memoryPanel.hidden = true;
+    appsPanel.hidden = true;
     showLock(LOCKED, true);
   }
 
@@ -319,6 +336,7 @@
     if (data && data.error === "password_not_set_up") {
       setToken("");
       memoryPanel.hidden = true;
+      appsPanel.hidden = true;
       showLock(NO_PASSWORD_SET, false);
       return NO_PASSWORD_SET;
     }
@@ -441,6 +459,72 @@
       });
   });
 
+  // ---- Apps panel ----
+
+  function appRequest(url) {
+    return fetch(url, { headers: { "X-Sparky-Token": getToken() } }).then(function (res) {
+      return res.json().catch(function () {
+        return null;
+      });
+    });
+  }
+
+  function loadApps() {
+    gmailStatus.textContent = APPS_CHECKING;
+    githubStatus.textContent = APPS_CHECKING;
+    appsStatus.textContent = "";
+    connectGmailBtn.hidden = true;
+    connectGmailBtn.disabled = false;
+    appRequest(APPS_STATUS_URL)
+      .then(function (data) {
+        if (data && data.ok) {
+          gmailStatus.textContent = data.gmail
+            ? APPS_CONNECTED
+            : data.gmailSet
+              ? APPS_NOT_CONNECTED
+              : APPS_NOT_SET_UP;
+          githubStatus.textContent = data.github ? APPS_CONNECTED : APPS_NOT_CONNECTED;
+          connectGmailBtn.hidden = Boolean(data.gmail) || !data.gmailSet;
+          return;
+        }
+        gmailStatus.textContent = APPS_NOT_CONNECTED;
+        githubStatus.textContent = APPS_NOT_CONNECTED;
+        appsStatus.textContent = memoryProblem(data, APPS_FAILED);
+      })
+      .catch(function () {
+        gmailStatus.textContent = APPS_NOT_CONNECTED;
+        githubStatus.textContent = APPS_NOT_CONNECTED;
+        appsStatus.textContent = APPS_FAILED;
+      });
+  }
+
+  openAppsBtn.addEventListener("click", function () {
+    appsPanel.hidden = false;
+    loadApps();
+  });
+
+  closeAppsBtn.addEventListener("click", function () {
+    appsPanel.hidden = true;
+  });
+
+  connectGmailBtn.addEventListener("click", function () {
+    appsStatus.textContent = APPS_OPENING;
+    connectGmailBtn.disabled = true;
+    appRequest(GMAIL_START_URL)
+      .then(function (data) {
+        if (data && data.ok && typeof data.url === "string" && data.url) {
+          window.location.href = data.url;
+          return;
+        }
+        connectGmailBtn.disabled = false;
+        appsStatus.textContent = memoryProblem(data, APPS_FAILED);
+      })
+      .catch(function () {
+        connectGmailBtn.disabled = false;
+        appsStatus.textContent = APPS_FAILED;
+      });
+  });
+
   // ---- Lock screen ----
 
   lockForm.addEventListener("submit", function (e) {
@@ -496,6 +580,7 @@
         if (data && data.ok && data.passwordSet === false) {
           setToken("");
           memoryPanel.hidden = true;
+          appsPanel.hidden = true;
           showLock(NO_PASSWORD_SET, false);
         }
       })
