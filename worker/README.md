@@ -6,6 +6,7 @@ Files in this folder:
 
 - `index.js`: the main worker. Chat, login, memory and Build mode.
 - `apps.js`: read only Gmail and GitHub helpers.
+- `teach.js`: teacher lessons. Saves good answers and reuses them in chat.
 - `schema.sql`: the database tables.
 
 ## Secrets
@@ -35,7 +36,7 @@ npx wrangler deploy
 Sparky keeps small memory notes in a free Cloudflare D1 database named `sparky-db`.
 
 1. In the Cloudflare dashboard open Storage and Databases -> D1 -> Create database. Name it `sparky-db`.
-2. Open `sparky-db` -> Console. Copy the text of `worker/schema.sql`, paste it and run it. This makes the `memory` and `app_tokens` tables. If you already made `memory`, run only the `app_tokens` block in the Apps section below.
+2. Open `sparky-db` -> Console. Copy the text of `worker/schema.sql`, paste it and run it. This makes the `memory`, `app_tokens` and `lessons` tables. Each block uses `CREATE TABLE IF NOT EXISTS`, so it is safe to run again. You can also run only the new blocks in the Apps and Teach sections below.
 3. Open Worker `sparky` -> Settings -> Bindings -> Add -> D1 database. Set the variable name to `DB` and pick `sparky-db`. Save.
 4. Run `npx wrangler deploy` again after you change a secret or a binding.
 
@@ -119,6 +120,33 @@ The Gmail refresh token is stored in the `app_tokens` table. It never goes to th
 - Sparky does not download attachments.
 - Instagram and other apps come later.
 
+## Teach: save good answers
+
+Sparky can learn from a good answer you copied from Claude, ChatGPT or Void. You paste the question and the answer. Sparky saves it as a lesson. Later, when you chat in chat, code help or lessons mode, Sparky finds the most relevant saved lessons with a simple keyword match on your question and adds the top 3 to his instructions.
+
+1. In Cloudflare open Storage and Databases -> D1 -> `sparky-db` -> Console.
+2. Paste this block and run it:
+
+```sql
+CREATE TABLE IF NOT EXISTS lessons (
+  id TEXT PRIMARY KEY,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+```
+
+3. Deploy the worker again by hand. Cloudflare needs the new `teach.js` file.
+4. Open https://muhammadhadi1111.github.io/sparky/ and unlock. Open the page once online so the new files load.
+5. Tap Teach.
+6. Write the question you asked in the first box.
+7. Paste the good answer in the big box.
+8. Tap Save lesson. The lesson shows in the list above.
+9. To remove a lesson, tap Delete next to it.
+10. Go back to Chat and ask a similar question. Sparky uses the lesson when it fits.
+
+Limits: question up to 500 characters, answer up to 6000 characters, up to 100 lessons. Private details like passwords, keys and phone numbers are blocked before saving. Lessons stay in your own D1 database. No other service is used.
+
 ## Routes
 
 - GET /health: open. Shows ok, keySet, buildReady, gmailSet, githubReadSet and passwordSet.
@@ -130,6 +158,9 @@ The Gmail refresh token is stored in the `app_tokens` table. It never goes to th
 - GET /api/apps/status: needs header X-Sparky-Token. Shows if Gmail and GitHub are connected.
 - GET /api/apps/gmail/start: needs header X-Sparky-Token. Returns the Google sign in link.
 - GET /api/apps/gmail/callback: called by Google. It needs no app header. It is guarded by a signed state that only the worker can make, and it only lasts 10 minutes.
+- GET /api/teach: needs header X-Sparky-Token. Lists saved lessons.
+- POST /api/teach: needs header X-Sparky-Token. Body {question, answer}. Saves one lesson.
+- DELETE /api/teach/:id: needs header X-Sparky-Token. Deletes one lesson.
 
 The page talks to `https://sparky.muhammadfha86.workers.dev`.
 
@@ -138,6 +169,6 @@ The page talks to `https://sparky.muhammadfha86.workers.dev`.
 The page lives in the repo root: `index.html`, `style.css`, `history.js`, `app.js`, `manifest.webmanifest`, `sw.js` and the icons.
 
 - `sw.js` is the service worker. It caches the page files so Sparky opens with no internet. Answers still need the internet.
-- Change `CACHE_NAME` in `sw.js` (for example `sparky-v2`) when you change a page file. The browser then loads the new files.
+- Change `CACHE_NAME` in `sw.js` (for example `sparky-v3`) when you change a page file. The browser then loads the new files.
 - Chat history is saved on the device in localStorage under `sparky_history`, one list per mode, newest 60 messages each. The Clear chat button wipes it after one confirm.
 - The password token stays in localStorage under `sparky_token`. The password itself is never saved on the device.
