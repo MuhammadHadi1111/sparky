@@ -12,3 +12,11 @@ CREATE TABLE IF NOT EXISTS app_tokens (
   refresh_token TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- Teacher lessons: good answers he saved to reuse later.
+CREATE TABLE IF NOT EXISTS lessons (
+  id TEXT PRIMARY KEY,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
