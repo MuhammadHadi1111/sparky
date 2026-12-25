@@ -26,7 +26,10 @@
           <p>Your friendly helper for learning and coding</p>
         </div>
       </div>
-      <button id="clearChat" class="clear" type="button">Clear chat</button>
+      <div class="top-actions">
+        <button id="openMemory" class="clear" type="button">Memory</button>
+        <button id="clearChat" class="clear" type="button">Clear chat</button>
+      </div>
     </header>
 
     <nav class="modes" aria-label="Choose a mode">
@@ -51,6 +54,34 @@
       <p class="note">Do not share passwords, keys or bank details here.</p>
     </footer>
   </div>
+
+  <section id="memoryPanel" class="memory" hidden aria-label="Memory">
+    <div class="memory-box">
+      <div class="memory-top">
+        <h2>Memory</h2>
+        <button id="closeMemory" class="clear" type="button">Close</button>
+      </div>
+      <p class="memory-hint">Sparky remembers your lessons, progress and projects here. Do not save private details.</p>
+      <div id="memoryList" class="memory-list"></div>
+      <form id="memoryForm" class="memory-form" autocomplete="off">
+        <input id="memoryTitle" class="input" type="text" maxlength="80" placeholder="Short title" aria-label="Memory title">
+        <input id="memoryText" class="input" type="text" maxlength="1000" placeholder="Note text" aria-label="Memory note">
+        <button class="send memory-save" type="submit">Save note</button>
+      </form>
+      <p id="memoryStatus" class="memory-status" role="status"></p>
+    </div>
+  </section>
+
+  <div id="lock" class="lock" hidden>
+    <form id="lockForm" class="lock-box" autocomplete="off">
+      <h2>Sparky is locked</h2>
+      <p id="lockMsg">Enter the password to continue.</p>
+      <input id="lockPassword" class="input" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password">
+      <button id="lockBtn" class="send lock-submit" type="submit">Unlock</button>
+      <p id="lockError" class="lock-error" role="alert"></p>
+    </form>
+  </div>
+
   <script src="app.js" defer></script>
 </body>
 </html>
