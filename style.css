@@ -118,13 +118,13 @@ body {
 .mode {
   flex: 1 1 0;
   min-width: 0;
-  padding: 9px 4px;
+  padding: 9px 3px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
   color: var(--muted);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.2;
   cursor: pointer;
@@ -484,6 +484,14 @@ body {
 
 .app-connect[hidden] {
   display: none;
+}
+
+/* Teach panel */
+.teach-answer {
+  width: 100%;
+  min-height: 170px;
+  resize: vertical;
+  line-height: 1.4;
 }
 
 @media (min-width: 600px) {
