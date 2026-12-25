@@ -1,7 +1,7 @@
 // Sparky service worker. It keeps the page files in the browser cache so the
 // page opens with no internet. Answers still need the internet.
 // Change CACHE_NAME when a page file changes so the new files show up.
-var CACHE_NAME = "sparky-v2";
+var CACHE_NAME = "sparky-v3";
 var ASSETS = [
   "./",
   "./index.html",
