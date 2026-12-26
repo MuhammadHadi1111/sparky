@@ -1,0 +1,27 @@
+     "In Build mode I make small web pages and games for you.\n" +
++      "Tell me what to make, like: build me a small game with a score."
++    );
++  }
++  if (/\b(thanks|thank|thx|ty)\b/.test(msg)) {
++    return "You are welcome! Tell me what to add or change, like: add a score label.";
++  }
++  if (/\b(hello|hi|hey|hiya|morning|evening)\b/.test(msg)) {
++    return "Hello! Tell me what to make, or tell me what to add or change, like: add a score label.";
++  }
++  return "Thank you! Tell me what to add or change, like: add a score label.";
++}
++
+ function stripSuffix(folder) {
+   const match = /^(.*)-[a-z0-9]{4}$/.exec(folder);
+   if (match && match[1] && match[1].length >= 2) return match[1];
+@@ -1354,7 +1419,15 @@
+ }
+ 
+ async function handleBuildNew(key, env, token, messages, headers, memoryText, deadline, modelDeadline) {
+-  const plan = await planBuild(key, env, messages, memoryText, modelDeadline);
++  // Use only the latest message for a new build, so old build history cannot make a new build.
++  const latest = messages[messages.length - 1];
++  const plan = await planBuild(
++    key,
++    env,
++    [{ role
