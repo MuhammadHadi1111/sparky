@@ -6,13 +6,13 @@ permissions:
   contents: write
 jobs:
   apply:
-    if: github.event.head_commit.message == 'Add temporary patch workflow'
+    if: github.event.head_commit.message == 'Run sparky patch apply'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Apply patch and check
         run: |
-          cat .sparky-tmp/fix.b64.00 .sparky-tmp/fix.b64.01 .sparky-tmp/fix.b64.02 .sparky-tmp/fix.b64.03 .sparky-tmp/fix.b64.04 .sparky-tmp/fix.b64.05 .sparky-tmp/fix.b64.06 .sparky-tmp/fix.b64.07 | base64 -d > .sparky-tmp/fix.patch
+          cat .sparky-tmp/fix.b64.00 .sparky-tmp/fix.b64.01 .sparky-tmp/fix.b64.02 .sparky-tmp/fix.b64.03 .sparky-tmp/fix.b64.04 .sparky-tmp/fix.b64.05 .sparky-tmp/fix.b64.06 .sparky-tmp/fix.b64.07 > .sparky-tmp/fix.patch
           git apply .sparky-tmp/fix.patch
           node --check worker/index.js
           node --check worker/build.test.mjs
