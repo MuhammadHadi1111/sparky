@@ -20,18 +20,8 @@ import { handleTeach, loadLessons, teachBlock } from "./teach.js";
 
 const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions";
-const CEREBRAS_MODEL_DEFAULT = "qwen-3.8-27b";
-const CF_AI_BASE = "https://api.cloudflare.com/client/v4/accounts/";
-const CF_ACCOUNT_DEFAULT = "ef65002e73e472ff0b82e38af39f5b58";
-const CF_AI_MODEL_DEFAULT = "@cf/qwen/qwen3-30b-a3b-fp8";
-// Build mode uses the bigger Qwen model on Cloudflare for better code.
-const CF_AI_BUILD_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
-const CF_AI_BUILD_REASONING = "low";
-const GROQ_TIMEOUT_BUILD_BIG_MS = 90000;
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const PREFERRED_MODELS = [
-  "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
   "llama-3.3-70b-versatile"
@@ -55,17 +45,20 @@ const MAX_MODEL_TRIES = 4;
 
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60000;
-const LOGIN_RATE_LIMIT = 10;
-const LOGIN_RATE_WINDOW_MS = 60000;
 const BUILD_RATE_LIMIT = 5;
 const BUILD_RATE_WINDOW_MS = 10 * 60 * 1000;
 
 const BUILD_REPO_DEFAULT = "MuhammadHadi1111/sparky-builds";
 const BUILD_PAGES_BASE = "https://muhammadhadi1111.github.io/sparky-builds/";
 const MAX_BUILD_FILES = 8;
+const MAX_BUILD_FILES_READ = 40;
+const MAX_BUILD_FOLDERS = 40;
 const MAX_BUILD_FILE_CHARS = 40000;
 const MAX_BUILD_TOTAL_CHARS = 90000;
 const GITHUB_TIMEOUT_MS = 25000;
+const BUILD_BUDGET_MS = 130000;
+const BUILD_BUDGET_MAX_MS = 135000;
+const BUILD_WRITE_RESERVE_MS = 20000;
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_MEMORY_NOTES = 50;
@@ -82,6 +75,8 @@ const MESSAGES = {
   forbidden: "This page is not allowed to talk to me.",
   build_not_set_up: "I cannot build yet. My GitHub key is missing.",
   build_failed: "I could not build that right now. Please try again.",
+  build_timeout:
+    "The build took too long, so I stopped. Try again in a minute. You can also open https://muhammadhadi1111.github.io/sparky-builds/ to check.",
   build_busy: "I am busy right now. Try again in a few minutes.",
   locked: "This app is locked. Enter the password to continue.",
   wrong_password: "That password is not right. Try again.",
@@ -111,7 +106,7 @@ const COMMON_RULES = [
   "Write plain text only. Do not use markdown: no asterisks for bold or italics, no # headings, no tables, no star bullets, no backticks and no code fences.",
   "For a list of steps, write each step on its own line as 1. 2. 3.",
   "Use commas and round brackets for small notes, for example: a resistor (measured in ohms) slows the current.",
-  "To remember something about him for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for a lesson he learned, his progress or his project. Never use it for normal answers, facts, jokes, recipes, products or small talk. Never put private details in it.",
+  "To remember a lesson, progress or project for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for lessons, progress and projects. Never put private details in it.",
   "To read his real Gmail or GitHub, write one tag on its own line and nothing else, in this exact form: [gmail: last 3], [gmail: unread], [gmail: read EMAIL_ID], [github: repos], [github: issues OWNER/REPO], [github: read OWNER/REPO PATH]. For a repo he names without the owner, use MuhammadHadi1111/REPO. To read a repo README, use [github: read MuhammadHadi1111/REPO README.md]. Never make up emails, repos, issues or files. When you write a tag, stop there; the worker will send the real data back to you to answer."
 ];
 
@@ -199,7 +194,6 @@ function cleanReply(text, mode) {
 let cachedModel = null;
 let rateBuckets = new Map();
 let buildBuckets = new Map();
-let loginBuckets = new Map();
 
 function corsHeaders() {
   return {
@@ -344,10 +338,6 @@ async function handleLogin(request, env, headers) {
   }
   const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";
   if (!pass) return appError("password_not_set_up", 200, headers);
-  const loginIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  if (rateLimitedIn(loginBuckets, loginIp, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS)) {
-    return appError("too_many", 429, headers, "Too many tries. Wait a minute and try again.");
-  }
   const given = typeof body.password === "string" ? body.password : "";
   if (!given || !timingSafeEqualStr(given, pass)) {
     return appError("wrong_password", 401, headers);
@@ -543,13 +533,7 @@ async function saveRemembered(env, items) {
   }
 }
 
-const REMEMBER_RE = /\[remember:\s*([^\]\n|]+?)\s*\|\s*([^\]\n]+?)\s*\]/gi;
-
-const REMEMBER_ALLOW_RE = /\b(remember|my project|my goal|my progress|i learned|i finished|i built|i made|i started|i am learning|i'm learning|i completed|i am working on|i'm working on|my app|my website|my plan|today i)\b/i;
-
-function rememberAllowed(userText) {
-  return REMEMBER_ALLOW_RE.test(String(userText || ""));
-}
+const REMEMBER_RE = /^[ \t]*\[remember:\s*([^\]\n|]+?)\s*\|\s*([^\]\n]+?)\s*\][ \t]*$/gim;
 
 function takeRemembered(text) {
   const found = [];
@@ -684,42 +668,43 @@ async function modelCandidates(key, env) {
   return order;
 }
 
-async function callGroq(url, key, model, mode, messages, memoryText, reasoning) {
+async function callGroq(key, model, mode, messages, memoryText, deadline) {
   const isBuild = mode === "build";
   const isCode = mode === "code";
   const maxTokens = isBuild ? MAX_TOKENS_BUILD : isCode ? MAX_TOKENS_CODE : MAX_TOKENS_CHAT;
-  const timeoutMs = isBuild
-    ? reasoning
-      ? GROQ_TIMEOUT_BUILD_BIG_MS
-      : GROQ_TIMEOUT_BUILD_MS
+  let timeoutMs = isBuild
+    ? GROQ_TIMEOUT_BUILD_MS
     : isCode
       ? GROQ_TIMEOUT_CODE_MS
       : GROQ_TIMEOUT_MS;
+  // Build mode shares one overall time budget across all model calls.
+  if (deadline) {
+    const left = deadline - Date.now();
+    if (left <= 0) return { error: "timeout" };
+    if (left < timeoutMs) timeoutMs = left;
+  }
   const temperature = isBuild ? TEMPERATURE_BUILD : TEMPERATURE;
   const ctrl = new AbortController();
+  let timedOut = false;
   const timer = setTimeout(function () {
+    timedOut = true;
     ctrl.abort();
   }, timeoutMs);
   let system = rulesFor(mode);
   if (memoryText) system += "\n\n" + memoryText;
   try {
-    const res = await fetch(url, {
+    const res = await fetch(GROQ_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key
       },
-      body: JSON.stringify(
-        Object.assign(
-          {
-            model: model,
-            messages: [{ role: "system", content: system }].concat(messages),
-            max_tokens: maxTokens,
-            temperature: temperature
-          },
-          reasoning ? { reasoning_effort: reasoning } : {}
-        )
-      ),
+      body: JSON.stringify({
+        model: model,
+        messages: [{ role: "system", content: system }].concat(messages),
+        max_tokens: maxTokens,
+        temperature: temperature
+      }),
       signal: ctrl.signal
     });
 
@@ -759,62 +744,29 @@ async function callGroq(url, key, model, mode, messages, memoryText, reasoning) 
     if (isBuild) return { ok: true, reply: content };
     return { ok: true, reply: cleanReply(content, mode) };
   } catch (e) {
+    if (timedOut || ctrl.signal.aborted) return { error: "timeout" };
     return { error: "failed" };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function askGroq(key, env, mode, messages, memoryText) {
-  // Cloudflare Workers AI first when its token is set. Any error falls back to the others.
-  const cfToken = env && env.CLOUDFLARE_API_TOKEN ? String(env.CLOUDFLARE_API_TOKEN).trim() : "";
-  if (cfToken) {
-    const cfAccount =
-      env && env.CLOUDFLARE_ACCOUNT_ID ? String(env.CLOUDFLARE_ACCOUNT_ID).trim() || CF_ACCOUNT_DEFAULT : CF_ACCOUNT_DEFAULT;
-    const cfModel =
-      env && env.CLOUDFLARE_AI_MODEL ? String(env.CLOUDFLARE_AI_MODEL).trim() || CF_AI_MODEL_DEFAULT : CF_AI_MODEL_DEFAULT;
-    const cfUrl = CF_AI_BASE + cfAccount + "/ai/v1/chat/completions";
-    // Build mode tries the bigger Qwen model first, then the normal one.
-    const cfModels = [cfModel];
-    if (mode === "build") {
-      const bigModel =
-        env && env.CLOUDFLARE_AI_BUILD_MODEL
-          ? String(env.CLOUDFLARE_AI_BUILD_MODEL).trim() || CF_AI_BUILD_MODEL_DEFAULT
-          : CF_AI_BUILD_MODEL_DEFAULT;
-      if (cfModels.indexOf(bigModel) < 0) cfModels.unshift(bigModel);
-    }
-    for (let i = 0; i < cfModels.length; i++) {
-      const useBig = mode === "build" && cfModels[i] === CF_AI_BUILD_MODEL_DEFAULT;
-      const cf = await callGroq(cfUrl, cfToken, cfModels[i], mode, messages, memoryText, useBig ? CF_AI_BUILD_REASONING : "");
-      if (cf.ok) return { reply: cf.reply };
-    }
-  }
-  // Cerebras next when its key is set. Any error falls back to Groq below.
-  const cbKey = env && env.CEREBRAS_API_KEY ? String(env.CEREBRAS_API_KEY).trim() : "";
-  if (cbKey) {
-    const cbModel =
-      env && env.CEREBRAS_MODEL ? String(env.CEREBRAS_MODEL).trim() || CEREBRAS_MODEL_DEFAULT : CEREBRAS_MODEL_DEFAULT;
-    const cb = await callGroq(CEREBRAS_URL, cbKey, cbModel, mode, messages, memoryText);
-    if (cb.ok) return { reply: cb.reply };
-  }
+async function askGroq(key, env, mode, messages, memoryText, deadline) {
   const candidates = await modelCandidates(key, env);
   const tries = Math.min(candidates.length, MAX_MODEL_TRIES);
-  let sawBusy = false;
   for (let i = 0; i < tries; i++) {
+    if (deadline && deadline - Date.now() <= 0) return { error: "timeout" };
     const model = candidates[i];
-    const attempt = await callGroq(GROQ_URL, key, model, mode, messages, memoryText);
+    const attempt = await callGroq(key, model, mode, messages, memoryText, deadline);
     if (attempt.ok) {
       cachedModel = model;
       return { reply: attempt.reply };
     }
-    // One model can be out of quota while the next one still works.
-    if (attempt.error === "busy") {
-      sawBusy = true;
-      continue;
-    }
+    if (attempt.error === "busy") return { error: "busy" };
+    if (attempt.error === "timeout") return { error: "timeout" };
     if (attempt.error !== "model") return { error: "failed" };
   }
-  return { error: sawBusy ? "busy" : "failed" };
+  return { error: "failed" };
 }
 
 // ---- Build mode helpers ----
@@ -964,8 +916,32 @@ function repoPath(env) {
   return encodeURIComponent(parts[0]) + "/" + encodeURIComponent(parts[1]);
 }
 
-async function putRepoFile(token, env, folder, path, content, message) {
-  const repo = repoPath(env);
+function buildBranch(env) {
+  return env && env.GITHUB_BUILD_BRANCH ? String(env.GITHUB_BUILD_BRANCH).trim() || "main" : "main";
+}
+
+function buildBudgetMs(env) {
+  const raw = env && env.BUILD_BUDGET_MS ? Number(env.BUILD_BUDGET_MS) : 0;
+  if (!raw || !isFinite(raw)) return BUILD_BUDGET_MS;
+  if (raw < 500) return 500;
+  return Math.min(raw, BUILD_BUDGET_MAX_MS);
+}
+
+function repoContentsBase(env) {
+  return "https://api.github.com/repos/" + repoPath(env) + "/contents";
+}
+
+function githubHeaders(token) {
+  return {
+    Authorization: "Bearer " + token,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json",
+    "User-Agent": "Sparky",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+}
+
+async function putRepoFile(token, env, folder, path, content, message, sha, deadline) {
   const encodedPath = path
     .split("/")
     .map(function (part) {
@@ -974,52 +950,286 @@ async function putRepoFile(token, env, folder, path, content, message) {
     .join("/");
   const url =
     "https://api.github.com/repos/" +
-    repo +
+    repoPath(env) +
     "/contents/" +
     encodeURIComponent(folder) +
     "/" +
     encodedPath;
-  const branch =
-    env && env.GITHUB_BUILD_BRANCH ? String(env.GITHUB_BUILD_BRANCH).trim() || "main" : "main";
+  const branch = buildBranch(env);
+  let timeoutMs = GITHUB_TIMEOUT_MS;
+  if (deadline) {
+    const left = deadline - Date.now();
+    if (left <= 0) return "timeout";
+    if (left < timeoutMs) timeoutMs = left;
+  }
   const ctrl = new AbortController();
+  let timedOut = false;
   const timer = setTimeout(function () {
+    timedOut = true;
     ctrl.abort();
-  }, GITHUB_TIMEOUT_MS);
+  }, timeoutMs);
   try {
+    const body = { message: message, content: toBase64(content), branch: branch };
+    if (sha) body.sha = sha;
     const res = await fetch(url, {
       method: "PUT",
-      headers: {
-        Authorization: "Bearer " + token,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "User-Agent": "Sparky",
-        "X-GitHub-Api-Version": "2022-11-28"
-      },
-      body: JSON.stringify({
-        message: message,
-        content: toBase64(content),
-        branch: branch
-      }),
+      headers: githubHeaders(token),
+      body: JSON.stringify(body),
       signal: ctrl.signal
     });
-    return res.ok;
+    return res.ok ? "ok" : "fail";
   } catch (e) {
-    return false;
+    if (timedOut || ctrl.signal.aborted) return "timeout";
+    return "fail";
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function handleBuildWrite(env, plan, headers) {
-  const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : "";
+async function githubGetJson(token, url, deadline) {
+  let timeoutMs = GITHUB_TIMEOUT_MS;
+  if (deadline) {
+    const left = deadline - Date.now();
+    if (left <= 0) return { ok: false, timeout: true };
+    if (left < timeoutMs) timeoutMs = left;
+  }
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(function () {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: githubHeaders(token),
+      signal: ctrl.signal
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json();
+    return { ok: true, data: data };
+  } catch (e) {
+    if (timedOut || ctrl.signal.aborted) return { ok: false, timeout: true };
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeBase64(text) {
+  const clean = String(text || "").replace(/\s+/g, "");
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function isSafeFolderName(name) {
+  if (typeof name !== "string" || !name || name.length > 80) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return false;
+  return name.indexOf("..") < 0;
+}
+
+async function listBuildFolders(token, env, deadline) {
+  const branchQ = "?ref=" + encodeURIComponent(buildBranch(env));
+  const root = await githubGetJson(token, repoContentsBase(env) + branchQ, deadline);
+  if (!root.ok || !Array.isArray(root.data)) return null;
+  const folders = [];
+  for (let i = 0; i < root.data.length && folders.length < MAX_BUILD_FOLDERS; i++) {
+    const item = root.data[i];
+    if (!item || item.type !== "dir") continue;
+    if (!isSafeFolderName(item.name)) continue;
+    folders.push({ folder: item.name, title: "" });
+  }
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder;
+    const url = repoContentsBase(env) + "/" + encodeURIComponent(folder) + "/README.md" + branchQ;
+    const res = await githubGetJson(token, url, deadline);
+    let title = "";
+    if (res.ok && res.data && typeof res.data.content === "string") {
+      const lines = decodeBase64(res.data.content).split(/\r?\n/);
+      for (let j = 0; j < lines.length; j++) {
+        const line = lines[j].replace(/^#+\s*/, "").trim();
+        if (line) {
+          title = line.slice(0, 80);
+          break;
+        }
+      }
+    }
+    folders[i].title = title || folder;
+  }
+  return folders;
+}
+
+async function loadBuildFiles(token, env, folder, deadline) {
+  const branchQ = "?ref=" + encodeURIComponent(buildBranch(env));
+  const base = repoContentsBase(env) + "/" + encodeURIComponent(folder);
+  const list = await githubGetJson(token, base + branchQ, deadline);
+  if (!list.ok || !Array.isArray(list.data)) return null;
+  const existing = {};
+  const items = list.data;
+  for (let i = 0; i < items.length && i < MAX_BUILD_FILES_READ; i++) {
+    const item = items[i];
+    if (!item || item.type !== "file") continue;
+    const path = typeof item.name === "string" ? item.name : "";
+    if (!isSafeBuildPath(path) || !item.sha) continue;
+    existing[path.toLowerCase()] = { path: path, sha: String(item.sha), content: null };
+  }
+  const keys = Object.keys(existing);
+  const modelFiles = [];
+  let total = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const entry = existing[keys[i]];
+    const url = base + "/" + encodeURIComponent(entry.path) + branchQ;
+    const got = await githubGetJson(token, url, deadline);
+    if (!got.ok || !got.data || typeof got.data.content !== "string") return null;
+    const content = decodeBase64(got.data.content);
+    if (got.data.sha) entry.sha = String(got.data.sha);
+    entry.content = content;
+    if (
+      modelFiles.length < MAX_BUILD_FILES &&
+      content.length <= MAX_BUILD_FILE_CHARS &&
+      total + content.length <= MAX_BUILD_TOTAL_CHARS
+    ) {
+      modelFiles.push({ path: entry.path, content: content });
+      total += content.length;
+    }
+  }
+  return { existing: existing, modelFiles: modelFiles };
+}
+
+const MATCH_STOP_WORDS = {};
+(
+  "the a an and or to of in on for my me you your it its this that with from at by as is are be do please can " +
+  "add change update edit fix remove delete make made build create new some more less game games app apps page web " +
+  "site project thing stuff want need like into onto also just very then there here all any one use using put set " +
+  "turn move show hide bigger smaller faster slower repair improve rename replace rewrite tweak adjust touch controls " +
+  "control color colors colour colours style styles version please"
+)
+  .split(" ")
+  .forEach(function (word) {
+    MATCH_STOP_WORDS[word] = true;
+  });
+
+const NEW_BUILD_RE = /\b(new|create|another|fresh)\b|\b(build|make)\s+(me\s+|us\s+)?(a|an|some)\b/i;
+const UPDATE_BUILD_RE = /\b(add|change|update|edit|fix|remove|delete|repair|improve|rename|replace|rewrite|tweak|adjust|turn|put|set|hide|show|move|resize|bigger|smaller|faster|slower)\b/i;
+
+function stripSuffix(folder) {
+  const match = /^(.*)-[a-z0-9]{4}$/.exec(folder);
+  if (match && match[1] && match[1].length >= 2) return match[1];
+  return folder;
+}
+
+function wordsOf(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function phraseOf(text) {
+  return " " + wordsOf(text).join(" ") + " ";
+}
+
+function matchTokens(text) {
+  const words = wordsOf(text);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.length < 2 || MATCH_STOP_WORDS[w] || out.indexOf(w) >= 0) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+function isUpdateRequest(text) {
+  return UPDATE_BUILD_RE.test(String(text || ""));
+}
+
+// Pick the build the message clearly names. "many" means it could be more than one.
+function matchBuild(text, folders) {
+  const msg = String(text || "").toLowerCase();
+  const msgPhrase = phraseOf(msg);
+
+  // The exact folder name always wins, even when he asks for a new version.
+  const named = [];
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder.toLowerCase();
+    const folderRe = new RegExp(
+      "(^|[^a-z0-9-])" + folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^a-z0-9-]|$)"
+    );
+    if (folderRe.test(msg)) named.push(folders[i].folder);
+  }
+  if (named.length === 1) return { kind: "one", folder: named[0] };
+  if (named.length > 1) {
+    return { kind: "many", folders: folders.filter((f) => named.indexOf(f.folder) >= 0) };
+  }
+  // A clear ask for a brand new project is not an update.
+  if (NEW_BUILD_RE.test(msg)) return { kind: "none" };
+
+  const strong = [];
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder.toLowerCase();
+    const base = stripSuffix(folder);
+    const title = String(folders[i].title || "").toLowerCase();
+    let hit = false;
+    if (msgPhrase.indexOf(phraseOf(base)) >= 0) hit = true;
+    if (!hit && title && title !== folder && title !== base && msgPhrase.indexOf(phraseOf(title)) >= 0) {
+      hit = true;
+    }
+    if (hit) strong.push(folders[i].folder);
+  }
+  if (strong.length === 1) return { kind: "one", folder: strong[0] };
+  if (strong.length > 1) {
+    return { kind: "many", folders: folders.filter((f) => strong.indexOf(f.folder) >= 0) };
+  }
+
+  const tokens = matchTokens(msg);
+  if (tokens.length === 0) return { kind: "none" };
+  let best = 0;
+  let winners = [];
+  for (let i = 0; i < folders.length; i++) {
+    const words = wordsOf(stripSuffix(folders[i].folder.toLowerCase()).replace(/-/g, " "))
+      .concat(wordsOf(String(folders[i].title || "").toLowerCase()));
+    let score = 0;
+    for (let j = 0; j < tokens.length; j++) {
+      if (words.indexOf(tokens[j]) >= 0) score++;
+    }
+    if (score > best) {
+      best = score;
+      winners = [folders[i].folder];
+    } else if (score === best && score > 0) {
+      winners.push(folders[i].folder);
+    }
+  }
+  if (best === 0) return { kind: "none" };
+  if (winners.length === 1) return { kind: "one", folder: winners[0] };
+  const candidates = folders.filter(function (f) {
+    return winners.indexOf(f.folder) >= 0;
+  });
+  return { kind: "many", folders: candidates };
+}
+
+function buildQuestion(folders) {
+  if (!folders || folders.length === 0) {
+    return "Which build do you mean? I do not have any saved builds yet. Tell me what you want to make.";
+  }
+  const lines = ["Which build do you mean? Reply with the folder name.", ""];
+  for (let i = 0; i < folders.length; i++) {
+    lines.push(i + 1 + ". " + folders[i].folder + " (" + folders[i].title + ")");
+  }
+  return lines.join("\n");
+}
+
+async function handleBuildWrite(env, token, plan, headers, deadline) {
   const folder = plan.name + "-" + randomSuffix();
   const message = "Add " + plan.title;
   const written = [];
 
   for (let i = 0; i < plan.files.length; i++) {
     const file = plan.files[i];
-    const ok = await putRepoFile(token, env, folder, file.path, file.content, message);
-    if (!ok) return appError("build_failed", 200, headers, MESSAGES.build_failed);
+    const res = await putRepoFile(token, env, folder, file.path, file.content, message, "", deadline);
+    if (res === "timeout") return appError("build_timeout", 200, headers);
+    if (res !== "ok") return appError("build_failed", 200, headers, MESSAGES.build_failed);
     written.push(file.path);
   }
 
@@ -1036,8 +1246,9 @@ async function handleBuildWrite(env, plan, headers) {
       BUILD_PAGES_BASE +
       folder +
       "/\n";
-    const ok = await putRepoFile(token, env, folder, "README.md", readme, message);
-    if (!ok) return appError("build_failed", 200, headers, MESSAGES.build_failed);
+    const res = await putRepoFile(token, env, folder, "README.md", readme, message, "", deadline);
+    if (res === "timeout") return appError("build_timeout", 200, headers);
+    if (res !== "ok") return appError("build_failed", 200, headers, MESSAGES.build_failed);
     written.push("README.md");
   }
 
@@ -1061,28 +1272,160 @@ async function handleBuildWrite(env, plan, headers) {
   return json({ reply: lines.join("\n") }, 200, headers);
 }
 
-async function handleBuild(key, env, messages, headers, memoryText) {
-  let sendMessages = messages;
+async function handleBuildUpdateWrite(env, token, folder, plan, existing, headers, deadline) {
+  const message = "Update " + plan.title;
+  const kept = {};
+  const finalPaths = [];
+
+  for (let i = 0; i < plan.files.length; i++) {
+    const file = plan.files[i];
+    const low = file.path.toLowerCase();
+    const cur = existing[low];
+    const path = cur ? cur.path : file.path;
+    kept[low] = true;
+    finalPaths.push(path);
+    if (cur && cur.content === file.content) continue;
+    const res = await putRepoFile(
+      token,
+      env,
+      folder,
+      path,
+      file.content,
+      message,
+      cur ? cur.sha : "",
+      deadline
+    );
+    if (res === "timeout") return appError("build_timeout", 200, headers);
+    if (res !== "ok") return appError("build_failed", 200, headers, MESSAGES.build_failed);
+  }
+
+  const keys = Object.keys(existing);
+  for (let i = 0; i < keys.length; i++) {
+    if (!kept[keys[i]]) finalPaths.push(existing[keys[i]].path);
+  }
+
+  const live = BUILD_PAGES_BASE + folder + "/";
+  const lines = [];
+  lines.push(plan.title);
+  lines.push(plan.summary);
+  lines.push("");
+  lines.push("Files:");
+  for (let i = 0; i < finalPaths.length; i++) lines.push(i + 1 + ". " + finalPaths[i]);
+  lines.push("");
+  lines.push("Live link:");
+  lines.push(live);
+  lines.push("");
+  lines.push("How to use:");
+  for (let i = 0; i < plan.how_to_use.length; i++) {
+    lines.push(i + 1 + ". " + plan.how_to_use[i]);
+  }
+  lines.push("");
+  lines.push("This change can take up to about a minute to show.");
+  return json({ reply: lines.join("\n") }, 200, headers);
+}
+
+async function planBuild(key, env, sendMessages, memoryText, modelDeadline) {
+  let messages = sendMessages;
   let parsed = { ok: false };
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await askGroq(key, env, "build", sendMessages, memoryText);
-    if (result.error === "busy") return appError("busy", 200, headers);
-    if (result.error) return appError("failed", 200, headers);
+    const result = await askGroq(key, env, "build", messages, memoryText, modelDeadline);
+    if (result.error) return { error: result.error };
     parsed = parseBuildJson(result.reply);
     if (parsed.ok) break;
     if (attempt === 0) {
-      sendMessages = messages.concat([
+      messages = sendMessages.concat([
         { role: "assistant", content: result.reply.slice(0, 2000) },
         { role: "user", content: BUILD_RETRY_NOTE }
       ]);
     }
   }
 
-  if (!parsed.ok) return appError("build_failed", 200, headers, MESSAGES.build_failed);
+  if (!parsed.ok) return { error: "build_failed" };
   const checked = validateBuild(parsed.value);
-  if (!checked.ok) return appError("build_failed", 200, headers, MESSAGES.build_failed);
-  return handleBuildWrite(env, checked.value, headers);
+  if (!checked.ok) return { error: "build_failed" };
+  return { ok: true, value: checked.value };
+}
+
+function buildPlanError(error, headers) {
+  if (error === "busy") return appError("busy", 200, headers);
+  if (error === "timeout") return appError("build_timeout", 200, headers);
+  return appError("build_failed", 200, headers, MESSAGES.build_failed);
+}
+
+async function handleBuildNew(key, env, token, messages, headers, memoryText, deadline, modelDeadline) {
+  const plan = await planBuild(key, env, messages, memoryText, modelDeadline);
+  if (plan.error) return buildPlanError(plan.error, headers);
+  return handleBuildWrite(env, token, plan.value, headers, deadline);
+}
+
+async function handleBuildUpdate(key, env, token, folder, folders, text, headers, memoryText, deadline, modelDeadline) {
+  const loaded = await loadBuildFiles(token, env, folder, modelDeadline);
+  if (!loaded) {
+    if (modelDeadline - Date.now() <= 0) return appError("build_timeout", 200, headers);
+    return appError("build_failed", 200, headers, MESSAGES.build_failed);
+  }
+  let title = folder;
+  for (let i = 0; i < folders.length; i++) {
+    if (folders[i].folder === folder && folders[i].title) title = folders[i].title;
+  }
+  const slug = cleanBuildName(stripSuffix(folder)) || "project";
+  const prompt = [
+    "Update the existing project in folder " + folder + " (title: " + title + ").",
+    "Here are the current files as JSON:",
+    JSON.stringify(loaded.modelFiles),
+    "Change request from Muhammad Hadi:",
+    String(text || "").slice(0, MAX_CHARS_BUILD),
+    "Reply with one JSON object only, with the same keys: name, title, summary, files, how_to_use.",
+    "name must be " + slug + ". Keep title the same unless the change request asks for a new title.",
+    "summary is one short sentence about the updated project.",
+    "files must include every project file you want to keep or change. Each file must have the complete content, never a patch or a part. Keep index.html. You may add new files inside the folder. Keep existing paths the same when you can.",
+    "how_to_use is an array of short steps in simple English."
+  ].join("\n");
+  const plan = await planBuild(
+    key,
+    env,
+    [{ role: "user", content: prompt }],
+    memoryText,
+    modelDeadline
+  );
+  if (plan.error === "busy") return appError("busy", 200, headers);
+  if (plan.error === "timeout") return appError("build_timeout", 200, headers);
+  if (plan.error) return appError("build_failed", 200, headers, MESSAGES.build_failed);
+  return handleBuildUpdateWrite(env, token, folder, plan.value, loaded.existing, headers, deadline);
+}
+
+async function handleBuild(key, env, messages, headers, memoryText) {
+  const budget = buildBudgetMs(env);
+  const deadline = Date.now() + budget;
+  // Keep a slice of the budget for the GitHub file writes.
+  const reserve = Math.min(BUILD_WRITE_RESERVE_MS, Math.floor(budget / 4));
+  const modelDeadline = deadline - reserve;
+  const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : "";
+  const text = messages[messages.length - 1].content;
+  const folders = await listBuildFolders(token, env, modelDeadline);
+  const pick = folders ? matchBuild(text, folders) : { kind: "none" };
+
+  if (pick.kind === "many") return json({ reply: buildQuestion(pick.folders || folders) }, 200, headers);
+  if (pick.kind === "one") {
+    return handleBuildUpdate(
+      key,
+      env,
+      token,
+      pick.folder,
+      folders,
+      text,
+      headers,
+      memoryText,
+      deadline,
+      modelDeadline
+    );
+  }
+  if (isUpdateRequest(text)) {
+    if (!folders) return appError("build_failed", 200, headers, MESSAGES.build_failed);
+    return json({ reply: buildQuestion(folders) }, 200, headers);
+  }
+  return handleBuildNew(key, env, token, messages, headers, memoryText, deadline, modelDeadline);
 }
 
 const APP_FOLLOW_NOTE =
@@ -1132,7 +1475,6 @@ async function handleChat(request, env, headers) {
     let text = item.content.trim();
     if (!text) continue;
     if (item.role === "user") text = text.slice(0, textLimit);
-    else text = text.slice(0, 4000);
     clean.push({ role: item.role, content: text });
   }
   const messages = clean.slice(-MAX_MESSAGES);
@@ -1188,12 +1530,10 @@ async function handleChat(request, env, headers) {
     reply = tagged.reply;
   }
   if (!reply) return appError("failed", 200, headers);
-  if (/\[remember:/i.test(reply)) {
+  if (reply.indexOf("[remember:") >= 0) {
     const taken = takeRemembered(reply);
     reply = taken.reply;
-    if (taken.items.length > 0 && rememberAllowed(messages[messages.length - 1].content)) {
-  await saveRemembered(env, taken.items);
-}
+    if (taken.items.length > 0) await saveRemembered(env, taken.items);
   }
   return json({ reply: reply }, 200, headers);
 }
@@ -1219,8 +1559,6 @@ export default {
           keySet: Boolean(key),
           buildReady: Boolean(env && env.GITHUB_TOKEN),
           gmailSet: Boolean(gmailConfig(env)),
-          cerebrasSet: Boolean(env && env.CEREBRAS_API_KEY),
-          cloudflareAiSet: Boolean(env && env.CLOUDFLARE_API_TOKEN),
           githubReadSet: Boolean(githubReadToken(env)),
           passwordSet: Boolean(pass)
         },
