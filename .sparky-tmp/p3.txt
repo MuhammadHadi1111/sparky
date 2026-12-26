@@ -1,0 +1,424 @@
+const SAFE_EXT_RE = /\.(html|css|js|json|txt|md|svg)$/i;
+const BUILD_RETRY_NOTE = "Your last reply was not valid JSON. Send only the JSON object and nothing else.";
+
+function toBase64(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function randomSuffix() {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 4; i++) out += chars.charAt(bytes[i] % chars.length);
+  return out;
+}
+
+function parseBuildJson(text) {
+  let s = String(text || "").trim();
+  // Strip code fence lines such as ``` or ```json.
+  s = s.replace(/^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*$/gm, "");
+  const a = s.indexOf("{");
+  const b = s.lastIndexOf("}");
+  if (a < 0 || b <= a) return { ok: false };
+  try {
+    const value = JSON.parse(s.slice(a, b + 1));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false };
+    return { ok: true, value: value };
+  } catch (e) {
+    return { ok: false };
+  }
+}
+
+function cleanBuildName(value) {
+  let name = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!NAME_RE.test(name)) {
+    name = name
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^[^a-z0-9]+/, "")
+      .slice(0, 40)
+      .replace(/-+$/, "");
+  }
+  if (!name || !NAME_RE.test(name)) return "";
+  return name;
+}
+
+function isSafeBuildPath(path) {
+  if (typeof path !== "string" || !path || path.length > 200) return false;
+  if (path.charAt(0) === "/" || path.indexOf("\\") >= 0) return false;
+  if (path.indexOf("..") >= 0) return false;
+  if (!SAFE_PATH_RE.test(path)) return false;
+  if (!SAFE_EXT_RE.test(path)) return false;
+  const parts = path.split("/");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part || part === "." || part === "..") return false;
+  }
+  return true;
+}
+
+function validateBuild(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false };
+  const name = cleanBuildName(data.name);
+  if (!name) return { ok: false };
+
+  const rawFiles = data.files;
+  if (!Array.isArray(rawFiles) || rawFiles.length < 1 || rawFiles.length > MAX_BUILD_FILES) {
+    return { ok: false };
+  }
+
+  const seen = {};
+  const files = [];
+  let total = 0;
+  for (let i = 0; i < rawFiles.length; i++) {
+    const item = rawFiles[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false };
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (!isSafeBuildPath(path)) return { ok: false };
+    const low = path.toLowerCase();
+    if (seen[low]) return { ok: false };
+    const content = item.content;
+    if (typeof content !== "string" || !content.trim()) return { ok: false };
+    if (content.length > MAX_BUILD_FILE_CHARS) return { ok: false };
+    total += content.length;
+    if (total > MAX_BUILD_TOTAL_CHARS) return { ok: false };
+    seen[low] = true;
+    files.push({ path: path, content: content });
+  }
+
+  let hasIndex = false;
+  for (let i = 0; i < files.length; i++) {
+    if (files[i].path === "index.html") hasIndex = true;
+  }
+  if (!hasIndex) return { ok: false };
+
+  let title = typeof data.title === "string" ? data.title.replace(/\s+/g, " ").trim() : "";
+  if (!title) title = name;
+  title = title.slice(0, 120);
+
+  let summary = typeof data.summary === "string" ? data.summary.replace(/\s+/g, " ").trim() : "";
+  if (!summary) summary = "A small web project.";
+  summary = summary.slice(0, 300);
+
+  const steps = [];
+  if (Array.isArray(data.how_to_use)) {
+    for (let i = 0; i < data.how_to_use.length && steps.length < 12; i++) {
+      const step = data.how_to_use[i];
+      if (typeof step !== "string") continue;
+      const t = step.replace(/\s+/g, " ").trim();
+      if (t) steps.push(t.slice(0, 300));
+    }
+  }
+  if (steps.length === 0) steps.push("Open the live link and try it.");
+
+  return {
+    ok: true,
+    value: {
+      name: name,
+      title: title,
+      summary: summary,
+      files: files,
+      how_to_use: steps
+    }
+  };
+}
+
+function repoPath(env) {
+  const raw = env && env.GITHUB_BUILD_REPO ? String(env.GITHUB_BUILD_REPO).trim() : "";
+  const repo = raw || BUILD_REPO_DEFAULT;
+  const parts = repo.split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    const def = BUILD_REPO_DEFAULT.split("/");
+    return encodeURIComponent(def[0]) + "/" + encodeURIComponent(def[1]);
+  }
+  return encodeURIComponent(parts[0]) + "/" + encodeURIComponent(parts[1]);
+}
+
+function buildBranch(env) {
+  return env && env.GITHUB_BUILD_BRANCH ? String(env.GITHUB_BUILD_BRANCH).trim() || "main" : "main";
+}
+
+function buildBudgetMs(env) {
+  const raw = env && env.BUILD_BUDGET_MS ? Number(env.BUILD_BUDGET_MS) : 0;
+  if (!raw || !isFinite(raw)) return BUILD_BUDGET_MS;
+  if (raw < 500) return 500;
+  return Math.min(raw, BUILD_BUDGET_MAX_MS);
+}
+
+function repoContentsBase(env) {
+  return "https://api.github.com/repos/" + repoPath(env) + "/contents";
+}
+
+function githubHeaders(token) {
+  return {
+    Authorization: "Bearer " + token,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json",
+    "User-Agent": "Sparky",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+}
+
+async function putRepoFile(token, env, folder, path, content, message, sha, deadline) {
+  const encodedPath = path
+    .split("/")
+    .map(function (part) {
+      return encodeURIComponent(part);
+    })
+    .join("/");
+  const url =
+    "https://api.github.com/repos/" +
+    repoPath(env) +
+    "/contents/" +
+    encodeURIComponent(folder) +
+    "/" +
+    encodedPath;
+  const branch = buildBranch(env);
+  let timeoutMs = GITHUB_TIMEOUT_MS;
+  if (deadline) {
+    const left = deadline - Date.now();
+    if (left <= 0) return "timeout";
+    if (left < timeoutMs) timeoutMs = left;
+  }
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(function () {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    const body = { message: message, content: toBase64(content), branch: branch };
+    if (sha) body.sha = sha;
+    const res = await fetch(url, {
+      method: "PUT",
+      headers: githubHeaders(token),
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    return res.ok ? "ok" : "fail";
+  } catch (e) {
+    if (timedOut || ctrl.signal.aborted) return "timeout";
+    return "fail";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function githubGetJson(token, url, deadline) {
+  let timeoutMs = GITHUB_TIMEOUT_MS;
+  if (deadline) {
+    const left = deadline - Date.now();
+    if (left <= 0) return { ok: false, timeout: true };
+    if (left < timeoutMs) timeoutMs = left;
+  }
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(function () {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: githubHeaders(token),
+      signal: ctrl.signal
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json();
+    return { ok: true, data: data };
+  } catch (e) {
+    if (timedOut || ctrl.signal.aborted) return { ok: false, timeout: true };
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeBase64(text) {
+  const clean = String(text || "").replace(/\s+/g, "");
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function isSafeFolderName(name) {
+  if (typeof name !== "string" || !name || name.length > 80) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return false;
+  return name.indexOf("..") < 0;
+}
+
+async function listBuildFolders(token, env, deadline) {
+  const branchQ = "?ref=" + encodeURIComponent(buildBranch(env));
+  const root = await githubGetJson(token, repoContentsBase(env) + branchQ, deadline);
+  if (!root.ok || !Array.isArray(root.data)) return null;
+  const folders = [];
+  for (let i = 0; i < root.data.length && folders.length < MAX_BUILD_FOLDERS; i++) {
+    const item = root.data[i];
+    if (!item || item.type !== "dir") continue;
+    if (!isSafeFolderName(item.name)) continue;
+    folders.push({ folder: item.name, title: "" });
+  }
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder;
+    const url = repoContentsBase(env) + "/" + encodeURIComponent(folder) + "/README.md" + branchQ;
+    const res = await githubGetJson(token, url, deadline);
+    let title = "";
+    if (res.ok && res.data && typeof res.data.content === "string") {
+      const lines = decodeBase64(res.data.content).split(/\r?\n/);
+      for (let j = 0; j < lines.length; j++) {
+        const line = lines[j].replace(/^#+\s*/, "").trim();
+        if (line) {
+          title = line.slice(0, 80);
+          break;
+        }
+      }
+    }
+    folders[i].title = title || folder;
+  }
+  return folders;
+}
+
+async function loadBuildFiles(token, env, folder, deadline) {
+  const branchQ = "?ref=" + encodeURIComponent(buildBranch(env));
+  const base = repoContentsBase(env) + "/" + encodeURIComponent(folder);
+  const list = await githubGetJson(token, base + branchQ, deadline);
+  if (!list.ok || !Array.isArray(list.data)) return null;
+  const existing = {};
+  const items = list.data;
+  for (let i = 0; i < items.length && i < MAX_BUILD_FILES_READ; i++) {
+    const item = items[i];
+    if (!item || item.type !== "file") continue;
+    const path = typeof item.name === "string" ? item.name : "";
+    if (!isSafeBuildPath(path) || !item.sha) continue;
+    existing[path.toLowerCase()] = { path: path, sha: String(item.sha), content: null };
+  }
+  const keys = Object.keys(existing);
+  const modelFiles = [];
+  let total = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const entry = existing[keys[i]];
+    const url = base + "/" + encodeURIComponent(entry.path) + branchQ;
+    const got = await githubGetJson(token, url, deadline);
+    if (!got.ok || !got.data || typeof got.data.content !== "string") return null;
+    const content = decodeBase64(got.data.content);
+    if (got.data.sha) entry.sha = String(got.data.sha);
+    entry.content = content;
+    if (
+      modelFiles.length < MAX_BUILD_FILES &&
+      content.length <= MAX_BUILD_FILE_CHARS &&
+      total + content.length <= MAX_BUILD_TOTAL_CHARS
+    ) {
+      modelFiles.push({ path: entry.path, content: content });
+      total += content.length;
+    }
+  }
+  return { existing: existing, modelFiles: modelFiles };
+}
+
+const MATCH_STOP_WORDS = {};
+(
+  "the a an and or to of in on for my me you your it its this that with from at by as is are be do please can " +
+  "add change update edit fix remove delete make made build create new some more less game games app apps page web " +
+  "site project thing stuff want need like into onto also just very then there here all any one use using put set " +
+  "turn move show hide bigger smaller faster slower repair improve rename replace rewrite tweak adjust touch controls " +
+  "control color colors colour colours style styles version please"
+)
+  .split(" ")
+  .forEach(function (word) {
+    MATCH_STOP_WORDS[word] = true;
+  });
+
+const NEW_BUILD_RE = /\b(new|create|another|fresh)\b|\b(build|make)\s+(me\s+|us\s+)?(a|an|some)\b/i;
+const UPDATE_BUILD_RE = /\b(add|change|update|edit|fix|remove|delete|repair|improve|rename|replace|rewrite|tweak|adjust|turn|put|set|hide|show|move|resize|bigger|smaller|faster|slower)\b/i;
+
+function stripSuffix(folder) {
+  const match = /^(.*)-[a-z0-9]{4}$/.exec(folder);
+  if (match && match[1] && match[1].length >= 2) return match[1];
+  return folder;
+}
+
+function wordsOf(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function phraseOf(text) {
+  return " " + wordsOf(text).join(" ") + " ";
+}
+
+function matchTokens(text) {
+  const words = wordsOf(text);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.length < 2 || MATCH_STOP_WORDS[w] || out.indexOf(w) >= 0) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+function isUpdateRequest(text) {
+  return UPDATE_BUILD_RE.test(String(text || ""));
+}
+
+// Pick the build the message clearly names. "many" means it could be more than one.
+function matchBuild(text, folders) {
+  const msg = String(text || "").toLowerCase();
+  const msgPhrase = phraseOf(msg);
+
+  // The exact folder name always wins, even when he asks for a new version.
+  const named = [];
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder.toLowerCase();
+    const folderRe = new RegExp(
+      "(^|[^a-z0-9-])" + folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^a-z0-9-]|$)"
+    );
+    if (folderRe.test(msg)) named.push(folders[i].folder);
+  }
+  if (named.length === 1) return { kind: "one", folder: named[0] };
+  if (named.length > 1) {
+    return { kind: "many", folders: folders.filter((f) => named.indexOf(f.folder) >= 0) };
+  }
+  // A clear ask for a brand new project is not an update.
+  if (NEW_BUILD_RE.test(msg)) return { kind: "none" };
+
+  const strong = [];
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i].folder.toLowerCase();
+    const base = stripSuffix(folder);
+    const title = String(folders[i].title || "").toLowerCase();
+    let hit = false;
+    if (msgPhrase.indexOf(phraseOf(base)) >= 0) hit = true;
+    if (!hit && title && title !== folder && title !== base && msgPhrase.indexOf(phraseOf(title)) >= 0) {
+      hit = true;
+    }
+    if (hit) strong.push(folders[i].folder);
+  }
+  if (strong.length === 1) return { kind: "one", folder: strong[0] };
+  if (strong.length > 1) {
+    return { kind: "many", folders: folders.filter((f) => strong.indexOf(f.folder) >= 0) };
+  }
+
+  const tokens = matchTokens(msg);
+  if (tokens.length === 0) return { kind: "none" };
+  let best = 0;
+  let winners = [];
+  for (let i = 0; i < folders.length; i++) {
+    const words = wordsOf(stripSuffix(folders[i].folder.toLowerCase()).replace(/-/g, " "))
+      .concat(wordsOf(String(folders[i].title || "").toLowerCase()));
+    let score = 0;
+    for (let j = 0; j < tokens.length; j++) {
+      if (words.indexOf(tokens[j]) >= 0) score++;
+    }
+    if (score > best) {
+      best = score;
+      winners = [folders[i].folder];
