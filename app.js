@@ -18,7 +18,7 @@
   var MAX_LEN_BUILD = 1000;
   var HISTORY_LIMIT = 12;
   var TIMEOUT_MS = 50000;
-  var TIMEOUT_BUILD_MS = 65000;
+  var TIMEOUT_BUILD_MS = 150000;
 
   var WELCOME = "Hi! I am Sparky. Ask me anything about computers, code or your lessons.";
   var NOT_CONNECTED = "I am not connected yet. The next step turns on my brain.";
@@ -27,6 +27,7 @@
   var OFFLINE = "You are offline. Sparky needs internet to answer.";
   var BUSY = "I am busy right now. Try again in a minute.";
   var FAILED = "I could not think right now. Please try again.";
+  var BUILD_STILL_WORKING = "This is taking longer than expected. Your build may still finish in the cloud. Open https://muhammadhadi1111.github.io/sparky-builds/ or ask again in a minute.";
   var LOCK_PROMPT = "Enter the password to continue.";
   var LOCKED = "This app is locked. Enter the password to continue.";
   var WRONG_PASSWORD = "That password is not right. Try again.";
@@ -280,8 +281,10 @@
 
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = null;
+    var timedOut = false;
     if (ctrl) {
       timer = setTimeout(function () {
+        timedOut = true;
         ctrl.abort();
       }, requestMode === "build" ? TIMEOUT_BUILD_MS : TIMEOUT_MS);
     }
@@ -323,6 +326,8 @@
         if (navigator.onLine === false) {
           finish(OFFLINE, false);
           restoreInput(sentText);
+        } else if (timedOut && requestMode === "build") {
+          finish(BUILD_STILL_WORKING, false);
         } else {
           finish(FAILED, false);
         }
@@ -705,8 +710,7 @@
           lockInput.focus();
           return;
         }
-        lockError.textContent =
-          (data && typeof data.message === "string" && data.message) || OFFLINE_LOCK;
+        lockError.textContent = OFFLINE_LOCK;
       })
       .catch(function () {
         lockBtn.disabled = false;
