@@ -1113,6 +1113,71 @@ const MATCH_STOP_WORDS = {};
 const NEW_BUILD_RE = /\b(new|create|another|fresh)\b|\b(build|make)\s+(me\s+|us\s+)?(a|an|some)\b/i;
 const UPDATE_BUILD_RE = /\b(add|change|update|edit|fix|remove|delete|repair|improve|rename|replace|rewrite|tweak|adjust|turn|put|set|hide|show|move|resize|bigger|smaller|faster|slower)\b/i;
 
+// Words for short friendly chat in Build mode, such as "ok nice game" or "thank you".
+const CHAT_STRONG_WORDS = {};
+(
+  "ok okay okk k kk nice cool great good job well done thanks thank thx ty hello hi hey hiya " +
+  "bye goodbye love awesome amazing perfect wonderful super really wow yes yeah yep yup no nope " +
+  "fine alright sure glad happy whats what how can could do does help please keep up smart best " +
+  "neat lovely beautiful pretty clean simple easy fast quick fun funny more see ya later morning " +
+  "evening night"
+)
+  .split(" ")
+  .forEach(function (word) {
+    CHAT_STRONG_WORDS[word] = true;
+  });
+const CHAT_FILLER_WORDS = {};
+(
+  "you u it its that this so much very too for the a an to and or is are was be am me us i my we " +
+  "your our game games app apps page pages site thing things build make made project projects one " +
+  "now then there here all any again today bro mate buddy friend man"
+)
+  .split(" ")
+  .forEach(function (word) {
+    CHAT_FILLER_WORDS[word] = true;
+  });
+
+// Short friendly chat with no build or change intent.
+function isPlainChat(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+  if (NEW_BUILD_RE.test(raw) || UPDATE_BUILD_RE.test(raw)) return false;
+  const words = wordsOf(raw);
+  if (words.length === 0 || words.length > 8) return false;
+  let strong = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (CHAT_STRONG_WORDS[w]) {
+      strong++;
+      continue;
+    }
+    if (CHAT_FILLER_WORDS[w]) continue;
+    return false;
+  }
+  return strong > 0;
+}
+
+function buildChatReply(text) {
+  const msg = " " + wordsOf(text).join(" ") + " ";
+  if (
+    /\b(what can you do|what do you do|what can i (say|ask|do)|what (do|can) you (make|build|do)|how (do|can) i (use|start)|help)\b/.test(
+      msg
+    )
+  ) {
+    return (
+      "In Build mode I make small web pages and games for you.\n" +
+      "Tell me what to make, like: build me a small game with a score."
+    );
+  }
+  if (/\b(thanks|thank|thx|ty)\b/.test(msg)) {
+    return "You are welcome! Tell me what to add or change, like: add a score label.";
+  }
+  if (/\b(hello|hi|hey|hiya|morning|evening)\b/.test(msg)) {
+    return "Hello! Tell me what to make, or tell me what to add or change, like: add a score label.";
+  }
+  return "Thank you! Tell me what to add or change, like: add a score label.";
+}
+
 function stripSuffix(folder) {
   const match = /^(.*)-[a-z0-9]{4}$/.exec(folder);
   if (match && match[1] && match[1].length >= 2) return match[1];
@@ -1354,7 +1419,15 @@ function buildPlanError(error, headers) {
 }
 
 async function handleBuildNew(key, env, token, messages, headers, memoryText, deadline, modelDeadline) {
-  const plan = await planBuild(key, env, messages, memoryText, modelDeadline);
+  // Use only the latest message for a new build, so old build history cannot make a new build.
+  const latest = messages[messages.length - 1];
+  const plan = await planBuild(
+    key,
+    env,
+    [{ role: "user", content: latest.content }],
+    memoryText,
+    modelDeadline
+  );
   if (plan.error) return buildPlanError(plan.error, headers);
   return handleBuildWrite(env, token, plan.value, headers, deadline);
 }
@@ -1425,6 +1498,8 @@ async function handleBuild(key, env, messages, headers, memoryText) {
     if (!folders) return appError("build_failed", 200, headers, MESSAGES.build_failed);
     return json({ reply: buildQuestion(folders) }, 200, headers);
   }
+  // Plain chat in Build mode gets a short friendly reply. No model call, no file writes.
+  if (isPlainChat(text)) return json({ reply: buildChatReply(text) }, 200, headers);
   return handleBuildNew(key, env, token, messages, headers, memoryText, deadline, modelDeadline);
 }
 

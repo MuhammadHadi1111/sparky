@@ -155,7 +155,7 @@ async function login(env) {
   return data.token;
 }
 
-async function buildChat(env, token, text) {
+async function buildChatHistory(env, token, messages) {
   const res = await worker.fetch(
     new Request("https://worker.test/api/chat", {
       method: "POST",
@@ -165,11 +165,15 @@ async function buildChat(env, token, text) {
         "X-Sparky-Token": token,
         "CF-Connecting-IP": "10.0.0." + ++ipCounter
       },
-      body: JSON.stringify({ mode: "build", messages: [{ role: "user", content: text }] })
+      body: JSON.stringify({ mode: "build", messages: messages })
     }),
     env
   );
   return res.json();
+}
+
+async function buildChat(env, token, text) {
+  return buildChatHistory(env, token, [{ role: "user", content: text }]);
 }
 
 const SPACE_FOLDERS = [
@@ -386,6 +390,98 @@ test("time budget stops the build cleanly with a plain message", async function 
   assert.ok(elapsed >= 700 && elapsed < 4000, "elapsed " + elapsed);
   assert.equal(s.groqCalls.length, 1);
   assert.equal(s.puts.length, 0);
+});
+
+const OLD_BUILD_TURN = [
+  { role: "user", content: "build me a space shooter with touch controls" },
+  {
+    role: "assistant",
+    content:
+      "Space Shooter with Touch Controls\n\nShoot rocks in space.\n\nLive link:\nhttps://muhammadhadi1111.github.io/sparky-builds/space-shooter-touch-ktza/"
+  }
+];
+
+test("plain chat in Build mode gets a short friendly reply and does not build", async function () {
+  for (const text of ["ok nice game", "thank you", "nice", "thanks", "ok", "cool", "good job", "hello"]) {
+    const s = setup({
+      folders: SPACE_FOLDERS,
+      files: SPACE_FILES,
+      groqReplies: [planJson(buildPlan())]
+    });
+    const token = await login(s.env);
+    const data = await buildChat(s.env, token, text);
+
+    assert.equal(data.error, undefined, text);
+    assert.equal(typeof data.reply, "string", text);
+    assert.ok(data.reply.length > 0 && data.reply.length <= 160, text + " reply length " + data.reply.length);
+    assert.doesNotMatch(data.reply, /[#*`]/, text + " markdown");
+    assert.doesNotMatch(data.reply, /space-shooter|tip-calculator|Space Shooter|Tip Calculator/i, text + " folder list");
+    assert.match(data.reply, /Tell me what to (add or change|make)/, text);
+    assert.equal(s.puts.length, 0, text + " writes");
+    assert.equal(s.groqCalls.length, 0, text + " model calls");
+  }
+});
+
+test("what can you do in Build mode gives a two-line hint and no build", async function () {
+  const s = setup({
+    folders: SPACE_FOLDERS,
+    files: SPACE_FILES,
+    groqReplies: [planJson(buildPlan())]
+  });
+  const token = await login(s.env);
+  const data = await buildChat(s.env, token, "what can you do");
+
+  assert.equal(data.error, undefined);
+  assert.equal(data.reply.split("\n").length, 2);
+  assert.match(data.reply, /Build mode/);
+  assert.doesNotMatch(data.reply, /[#*`]/);
+  assert.doesNotMatch(data.reply, /space-shooter|tip-calculator/i);
+  assert.equal(s.puts.length, 0);
+  assert.equal(s.groqCalls.length, 0);
+});
+
+test("plain chat after an earlier build request does not make a new build", async function () {
+  const s = setup({
+    folders: SPACE_FOLDERS,
+    files: SPACE_FILES,
+    groqReplies: [planJson(buildPlan())]
+  });
+  const token = await login(s.env);
+  const data = await buildChatHistory(
+    s.env,
+    token,
+    OLD_BUILD_TURN.concat([{ role: "user", content: "ok nice game" }])
+  );
+
+  assert.equal(data.error, undefined);
+  assert.match(data.reply, /Tell me what to add or change/);
+  assert.ok(!/space-shooter-touch-/.test(data.reply));
+  assert.equal(s.puts.length, 0);
+  assert.equal(s.groqCalls.length, 0);
+});
+
+test("a new build uses only the latest message, not old build history", async function () {
+  const s = setup({
+    folders: SPACE_FOLDERS,
+    files: SPACE_FILES,
+    groqReplies: [planJson(buildPlan({ name: "2d-game", title: "2D Game" }))]
+  });
+  const token = await login(s.env);
+  const data = await buildChatHistory(
+    s.env,
+    token,
+    OLD_BUILD_TURN.concat([{ role: "user", content: "build me a 2d game in a web" }])
+  );
+
+  assert.equal(data.error, undefined);
+  assert.match(data.reply, /sparky-builds\/2d-game-[a-z0-9]{4}\//);
+  assert.equal(s.groqCalls.length, 1);
+  const sent = s.groqCalls[0].messages;
+  assert.equal(sent.length, 2, "system and one user message only");
+  assert.equal(sent[0].role, "system");
+  assert.equal(sent[1].role, "user");
+  assert.equal(sent[1].content, "build me a 2d game in a web");
+  assert.doesNotMatch(JSON.stringify(sent), /space shooter with touch controls/i);
 });
 
 test("page waits longer than the worker build budget", async function () {
