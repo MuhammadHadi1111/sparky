@@ -1,0 +1,23 @@
+oqReplies: [planJson(buildPlan({ name: "2d-game", title: "2D Game" }))]
++  });
++  const token = await login(s.env);
++  const data = await buildChatHistory(
++    s.env,
++    token,
++    OLD_BUILD_TURN.concat([{ role: "user", content: "build me a 2d game in a web" }])
++  );
++
++  assert.equal(data.error, undefined);
++  assert.match(data.reply, /sparky-builds\/2d-game-[a-z0-9]{4}\//);
++  assert.equal(s.groqCalls.length, 1);
++  const sent = s.groqCalls[0].messages;
++  assert.equal(sent.length, 2, "system and one user message only");
++  assert.equal(sent[0].role, "system");
++  assert.equal(sent[1].role, "user");
++  assert.equal(sent[1].content, "build me a 2d game in a web");
++  assert.doesNotMatch(JSON.stringify(sent), /space shooter with touch controls/i);
++});
++
+ test("page waits longer than the worker build budget", async function () {
+   const fs = await import("node:fs");
+   const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
