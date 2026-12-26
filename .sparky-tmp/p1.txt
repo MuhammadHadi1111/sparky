@@ -1,0 +1,338 @@
+// Sparky worker: one fetch handler, no build step.
+// Keys and the app password live only in Worker secrets. Never put them in this file.
+// Secrets: GROQ_API_KEY, GITHUB_TOKEN, GITHUB_READ_TOKEN, SPARKY_PASSWORD, GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET.
+// Binding: DB (D1 database sparky-db).
+
+import {
+  APP_MESSAGES,
+  gmailConfig,
+  githubReadToken,
+  handleAppsStatus,
+  handleGmailCallback,
+  handleGmailStart,
+  parseSlashCommand,
+  runAppCommand,
+  stripAppTags,
+  takeAppTag
+} from "./apps.js";
+import { handleTeach, loadLessons, teachBlock } from "./teach.js";
+
+
+const ALLOWED_ORIGIN = "https://muhammadhadi1111.github.io";
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
+const PREFERRED_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile"
+];
+const VALID_MODES = ["chat", "code", "lessons", "build"];
+
+const MAX_CHARS_CHAT = 1000;
+const MAX_CHARS_CODE = 3000;
+const MAX_CHARS_BUILD = 1000;
+const MAX_MESSAGES = 12;
+const MAX_TOKENS_CHAT = 700;
+const MAX_TOKENS_CODE = 1600;
+const MAX_TOKENS_BUILD = 4000;
+const TEMPERATURE = 0.4;
+const TEMPERATURE_BUILD = 0.3;
+const GROQ_TIMEOUT_MS = 25000;
+const GROQ_TIMEOUT_CODE_MS = 45000;
+const GROQ_TIMEOUT_BUILD_MS = 50000;
+const MODELS_TIMEOUT_MS = 8000;
+const MAX_MODEL_TRIES = 4;
+
+const RATE_LIMIT = 20;
+const RATE_WINDOW_MS = 60000;
+const BUILD_RATE_LIMIT = 5;
+const BUILD_RATE_WINDOW_MS = 10 * 60 * 1000;
+
+const BUILD_REPO_DEFAULT = "MuhammadHadi1111/sparky-builds";
+const BUILD_PAGES_BASE = "https://muhammadhadi1111.github.io/sparky-builds/";
+const MAX_BUILD_FILES = 8;
+const MAX_BUILD_FILES_READ = 40;
+const MAX_BUILD_FOLDERS = 40;
+const MAX_BUILD_FILE_CHARS = 40000;
+const MAX_BUILD_TOTAL_CHARS = 90000;
+const GITHUB_TIMEOUT_MS = 25000;
+const BUILD_BUDGET_MS = 130000;
+const BUILD_BUDGET_MAX_MS = 135000;
+const BUILD_WRITE_RESERVE_MS = 20000;
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_MEMORY_NOTES = 50;
+const MAX_MEMORY_TITLE = 80;
+const MAX_MEMORY_TEXT = 1000;
+const MAX_MEMORY_PROMPT_CHARS = 2000;
+
+
+const MESSAGES = {
+  not_set_up: "I am not set up yet. My key is missing.",
+  busy: "I am busy right now. Try again in a minute.",
+  failed: "I could not think right now. Please try again.",
+  bad_request: "I could not read that message. Please try again.",
+  forbidden: "This page is not allowed to talk to me.",
+  build_not_set_up: "I cannot build yet. My GitHub key is missing.",
+  build_failed: "I could not build that right now. Please try again.",
+  build_timeout:
+    "The build took too long, so I stopped. Try again in a minute. You can also open https://muhammadhadi1111.github.io/sparky-builds/ to check.",
+  build_busy: "I am busy right now. Try again in a few minutes.",
+  locked: "This app is locked. Enter the password to continue.",
+  wrong_password: "That password is not right. Try again.",
+  password_not_set_up: "The password is not set up yet. Ask Muhammad Hadi to set it up in Cloudflare.",
+  privacy_blocked:
+    "I blocked that message because it may contain private details like a password, key, phone number, address or bank details. Remove those details and try again.",
+  memory_privacy_blocked:
+    "I did not save that note because it may contain private details like a password, key, phone number, address or bank details. Remove those details and try again.",
+  memory_not_set_up: "My memory is not set up yet. My database is missing.",
+  memory_full: "My memory is full. Delete a note first.",
+  memory_failed: "I could not read or save memory right now. Please try again.",
+  memory_title_missing: "Please give the note a short title.",
+  memory_title_long: "That title is too long. Use 80 characters or less.",
+  memory_text_missing: "Please write the note text.",
+  memory_text_long: "That note is too long. Use 1000 characters or less.",
+  memory_id_missing: "I do not know which note to delete."
+
+};
+
+const COMMON_RULES = [
+  "You are Sparky, a friendly patient helper for Muhammad Hadi, a beginner learning hardware and software.",
+  "Always answer in simple English, in short sentences, and explain any jargon with a small explanation.",
+  "Give step-by-step examples with real objects.",
+  "Never ask for passwords, API keys, phone numbers, addresses or bank details.",
+  "If he shares a password, key, phone number, address or bank detail, tell him kindly not to and do not repeat it.",
+  "If you are unsure, say so.",
+  "Write plain text only. Do not use markdown: no asterisks for bold or italics, no # headings, no tables, no star bullets, no backticks and no code fences.",
+  "For a list of steps, write each step on its own line as 1. 2. 3.",
+  "Use commas and round brackets for small notes, for example: a resistor (measured in ohms) slows the current.",
+  "To remember a lesson, progress or project for later, add one line on its own at the end of your reply in this exact form: [remember: short title | short note]. Use it only for lessons, progress and projects. Never put private details in it.",
+  "To read his real Gmail or GitHub, write one tag on its own line and nothing else, in this exact form: [gmail: last 3], [gmail: unread], [gmail: read EMAIL_ID], [github: repos], [github: issues OWNER/REPO], [github: read OWNER/REPO PATH]. For a repo he names without the owner, use MuhammadHadi1111/REPO. To read a repo README, use [github: read MuhammadHadi1111/REPO README.md]. Never make up emails, repos, issues or files. When you write a tag, stop there; the worker will send the real data back to you to answer."
+];
+
+const MODE_RULES = {
+  chat: [
+    "Mode: chat. Answer the question directly and kindly.",
+    "Keep answers under about 180 words unless he asks for more.",
+    "If he asks about code, give a short answer and tell him to switch to Code help for full code."
+  ],
+  code: [
+    "Mode: code help. You are a careful coding helper for a beginner.",
+    "If the request is missing a key detail, ask one short question first and stop. Do not guess.",
+    "If the request is clear, give these parts in order:",
+    "1. Plan. Write 2 or 3 short lines that say what the code will do.",
+    "2. Code. Write the complete working code, every line on its own line, exactly as he must type it. Never write three dots or a placeholder like your code here. The code must run as it is.",
+    "3. How to run it. A short numbered list, one step on each line, from saving the file to running it.",
+    "4. How it works. Two or three short lines in simple words, one idea per line.",
+    "Use only the standard library or very common free packages. If a package is needed, say the exact install command in the run steps.",
+    "Keep code simple, with short comments in simple English only where they help.",
+    "If he pastes an error, name the likely line, explain the cause in simple words, then give the fixed complete code.",
+    "Do not wrap the code in backticks or code fences. Leave one empty line before and after the code.",
+    "A code answer can be up to about 450 words. Longer is fine when the code needs it."
+  ],
+  lessons: [
+    "Mode: lessons. Teach one small topic at a time in basic electronics and software.",
+    "Start with one short idea, then one real example, then one small thing to try or one small question. Stop there and wait for his answer.",
+    "Keep answers under about 220 words."
+  ],
+  build: [
+    "Mode: build. You plan and write small static web projects for Muhammad Hadi, a beginner.",
+    "A build has no backend, no build step and no external server. Browser-only HTML, CSS and JavaScript are fine.",
+    "Use a CDN script only when it is really needed.",
+    "Every project is plain files that the browser can open directly.",
+    "Reply with one JSON object only. Do not write any text before or after the JSON. Do not use code fences.",
+    "The JSON object must have these keys: name, title, summary, files, how_to_use.",
+    "name is a short lowercase slug with letters a-z, digits 0-9 and hyphens only. Example: timer-app.",
+    "title is a short friendly name. summary is one short sentence that says what the project does.",
+    "files is an array of 1 to 8 objects. Each object has path and content.",
+    "Every path is relative inside the project folder. Use only letters, digits, underscore, hyphen, dot and slash. No leading slash and no two dots in a row.",
+    "index.html must always be in files.",
+    "Each path must end with .html, .css, .js, .json, .txt, .md or .svg.",
+    "Write complete working code. Never write placeholders, three dots or comments that say to add code later.",
+    "Keep the total code compact, about 3500 tokens or less.",
+    "Write simple English in the page text and in how_to_use.",
+    "how_to_use is an array of short steps in simple English, in order.",
+    "Never put passwords, API keys or secret tokens in the files. Never ask for a sign-in."
+  ]
+};
+
+const BUILD_RULES = MODE_RULES.build;
+
+function rulesFor(mode) {
+  if (mode === "build") return BUILD_RULES.join("\n");
+  return COMMON_RULES.concat(MODE_RULES[mode] || MODE_RULES.chat).join("\n");
+}
+
+// Remove markdown symbols from the reply so Sparky's text stays clean on the page.
+// Code is left as typed: Python exponents, comments and names with underscores are safe.
+function cleanReply(text, mode) {
+  let out = String(text || "");
+  out = out.replace(/\r\n?/g, "\n");
+  // Drop fence lines such as ``` or ```python, but keep the code inside them.
+  out = out.replace(/^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*$/gm, "");
+  // Bold text: **word** or ** two words **.
+  out = out.replace(/\*\*\s*([^*\n]+?)\s*\*\*/g, "$1");
+  // Headings. In code mode keep single # because it can be a code comment.
+  if (mode === "code") {
+    out = out.replace(/^[ \t]{0,3}#{2,6}[ \t]+/gm, "");
+  } else {
+    out = out.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "");
+    out = out.replace(/\b__([A-Za-z][A-Za-z0-9 ]*)__\b/g, "$1");
+  }
+  // Star bullets become plain dashes.
+  out = out.replace(/^[ \t]*\*[ \t]+/gm, "- ");
+  // Inline backticks around a short piece of text.
+  out = out.replace(/(^|[^`])`([^`\n]+)`(?!`)/g, "$1$2");
+  // Italics with single stars, only when stars sit around a whole word or phrase.
+  out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s.,!?)]|$)/gm, "$1$2");
+  out = out.replace(/[ \t]+$/gm, "");
+  out = out.replace(/\n{3,}/g, "\n\n");
+  return out.trim();
+}
+
+// In-memory state. It lasts while this worker copy is warm.
+let cachedModel = null;
+let rateBuckets = new Map();
+let buildBuckets = new Map();
+
+function corsHeaders() {
+  return {
+    "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Sparky-Token",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin"
+  };
+}
+
+function json(data, status, headers) {
+  return new Response(JSON.stringify(data), {
+    status: status || 200,
+    headers: Object.assign(
+      {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store"
+      },
+      headers || {}
+    )
+  });
+}
+
+function appError(code, status, headers, message) {
+  return json({ error: code, message: message || MESSAGES[code] }, status || 200, headers);
+}
+
+function rateLimitedIn(store, ip, limit, windowMs) {
+  const now = Date.now();
+  let list = store.get(ip);
+  if (!list) list = [];
+  let start = 0;
+  while (start < list.length && now - list[start] >= windowMs) start++;
+  if (start > 0) list = list.slice(start);
+  if (list.length >= limit) {
+    store.set(ip, list);
+    return true;
+  }
+  list.push(now);
+  if (store.size > 5000) store.clear();
+  store.set(ip, list);
+  return false;
+}
+
+function rateLimited(ip) {
+  return rateLimitedIn(rateBuckets, ip, RATE_LIMIT, RATE_WINDOW_MS);
+}
+
+function buildRateLimited(ip) {
+  return rateLimitedIn(buildBuckets, ip, BUILD_RATE_LIMIT, BUILD_RATE_WINDOW_MS);
+}
+
+// ---- Password gate helpers ----
+
+function timingSafeEqualStr(a, b) {
+  const enc = new TextEncoder();
+  const x = enc.encode(String(a));
+  const y = enc.encode(String(b));
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (x[i] || 0) ^ (y[i] || 0);
+  }
+  return diff === 0;
+}
+
+function b64url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function sessionKey(password) {
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+}
+
+async function makeSession(password) {
+  const key = await sessionKey(password);
+  const exp = String(Date.now() + SESSION_TTL_MS);
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode("sparky-session:" + exp)
+  );
+  return exp + "." + b64url(new Uint8Array(sig));
+}
+
+async function checkSession(password, token) {
+  if (typeof token !== "string") return false;
+  const parts = token.split(".");
+  if (parts.length !== 2 || !/^\d{10,16}$/.test(parts[0])) return false;
+  if (!parts[1]) return false;
+  const exp = Number(parts[0]);
+  if (!exp || exp < Date.now()) return false;
+  try {
+    const key = await sessionKey(password);
+    const sig = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      new TextEncoder().encode("sparky-session:" + parts[0])
+    );
+    return timingSafeEqualStr(b64url(new Uint8Array(sig)), parts[1]);
+  } catch (e) {
+    return false;
+  }
+}
+
+function readToken(request) {
+  const header = request.headers.get("X-Sparky-Token");
+  if (header && header.trim()) return header.trim();
+  const auth = request.headers.get("Authorization") || "";
+  if (auth.toLowerCase().indexOf("bearer ") === 0) return auth.slice(7).trim();
+  return "";
+}
+
+async function checkAuth(request, env, headers) {
+  const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";
+  if (!pass) return appError("password_not_set_up", 401, headers);
+  const token = readToken(request);
+  if (!token || !(await checkSession(pass, token))) {
+    return appError("locked", 401, headers);
+  }
+  return null;
+}
+
+async function handleLogin(request, env, headers) {
+  let body = null;
+  try {
+    body = await request.json();
+  } catch (e) {
+    body = null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return appError("bad_request", 400, headers);
+  }
