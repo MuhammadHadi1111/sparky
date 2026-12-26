@@ -147,6 +147,16 @@ CREATE TABLE IF NOT EXISTS lessons (
 
 Limits: question up to 500 characters, answer up to 6000 characters, up to 100 lessons. Private details like passwords, keys and phone numbers are blocked before saving. Lessons stay in your own D1 database. No other service is used.
 
+## Build mode
+
+In Build mode Sparky writes small web apps to `MuhammadHadi1111/sparky-builds` (or the repo in the optional Worker variable `GITHUB_BUILD_REPO`, branch `GITHUB_BUILD_BRANCH`, default `main`).
+
+- A new idea makes a new folder `<name>-<4 chars>` and a new live link.
+- To change an existing build, name it in your message, for example "add touch controls to space-shooter" or "change the colors of my tip calculator". Sparky loads that folder's files, changes only the changed files in the same folder, and keeps the same link.
+- If the build is not clear, Sparky asks which one you mean and lists the folder names and titles. It does not guess.
+- One build request has a time budget of about 130 seconds. The page waits about 150 seconds. If time runs out, the worker sends a plain message and the page says the build may still finish in the cloud.
+- Optional Worker variable `BUILD_BUDGET_MS` can lower the build time budget (500 to 135000 ms). Do not raise it above 135000 ms.
+
 ## Routes
 
 - GET /health: open. Shows ok, keySet, buildReady, gmailSet, githubReadSet and passwordSet.
