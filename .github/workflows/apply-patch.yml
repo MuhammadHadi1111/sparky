@@ -15,7 +15,8 @@ jobs:
       - name: Apply and push
         run: |
           set -e
-          cat .sparky-tmp/c0* | base64 -d | gunzip > /tmp/fix.patch
+          cat .sparky-tmp/c0* > /tmp/fix.patch.gz
+          gunzip -c /tmp/fix.patch.gz > /tmp/fix.patch
           git apply /tmp/fix.patch
           node --check worker/index.js
           node --check app.js
