@@ -1,6 +1,7 @@
 // Build mode tests. Run: node --test worker/build.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 const worker = (await import("./index.js")).default;
 
@@ -142,15 +143,23 @@ function setup(options) {
   };
 }
 
-async function login(env) {
-  const res = await worker.fetch(
+function loginHash(password) {
+  return createHash("sha256").update("sparky-login-v1:" + password, "utf8").digest("hex");
+}
+
+async function loginRaw(env, passwordHash) {
+  return worker.fetch(
     new Request("https://worker.test/api/login", {
       method: "POST",
       headers: { Origin: ORIGIN, "Content-Type": "application/json" },
-      body: JSON.stringify({ password: PASSWORD })
+      body: JSON.stringify({ passwordHash: passwordHash })
     }),
     env
   );
+}
+
+async function login(env) {
+  const res = await loginRaw(env, loginHash(PASSWORD));
   const data = await res.json();
   return data.token;
 }
@@ -496,5 +505,64 @@ test("page waits longer than the worker build budget", async function () {
   assert.ok(budget, "BUILD_BUDGET_MS found");
   assert.ok(Number(budget[1]) <= 135000 && Number(budget[1]) < Number(wait[1]) - 10000);
   assert.match(app, /may still finish in the cloud/);
-  assert.match(sw, /CACHE_NAME = "sparky-v5"/);
+  assert.match(sw, /CACHE_NAME = "sparky-v6"/);
+});
+
+test("login accepts the password hash, rejects a wrong or bad hash, and the token passes checkAuth", async function () {
+  const s = setup({ folders: SPACE_FOLDERS, files: SPACE_FILES });
+  const wrong = await loginRaw(s.env, loginHash("other-password"));
+  assert.equal(wrong.status, 401);
+  assert.equal((await wrong.json()).error, "wrong_password");
+
+  const plain = await loginRaw(s.env, PASSWORD);
+  assert.equal(plain.status, 400);
+  assert.equal((await plain.json()).error, "bad_request");
+
+  const upper = await loginRaw(s.env, loginHash(PASSWORD).toUpperCase());
+  assert.equal(upper.status, 400);
+  assert.equal((await upper.json()).error, "bad_request");
+
+  const ok = await loginRaw(s.env, loginHash(PASSWORD));
+  assert.equal(ok.status, 200);
+  const data = await ok.json();
+  assert.equal(data.ok, true);
+  assert.match(data.token, /^\d{10,16}\.[A-Za-z0-9_-]+$/);
+
+  const chat = await buildChat(s.env, data.token, "ok nice game");
+  assert.equal(chat.error, undefined);
+  assert.equal(typeof chat.reply, "string");
+
+  const badToken = await buildChat(s.env, data.token.slice(0, -1) + "x", "ok nice game");
+  assert.equal(badToken.error, "locked");
+});
+
+test("login token fails after the worker password changes", async function () {
+  const s = setup({ folders: SPACE_FOLDERS, files: SPACE_FILES });
+  const token = await login(s.env);
+  const changed = Object.assign({}, s.env, { SPARKY_PASSWORD: "new-password" });
+  const data = await buildChat(changed, token, "ok nice game");
+  assert.equal(data.error, "locked");
+});
+
+test("build chat replies for hi, sorry, bye and oops without a build", async function () {
+  const cases = [
+    ["hi", /^Hello! Tell me what to make/],
+    ["sorry", /^No problem! Tell me what to make, or what to add or change\.$/],
+    ["oops", /^No problem! Tell me what to make, or what to add or change\.$/],
+    ["bye", /^Bye! Come back when you want to build or change something\.$/]
+  ];
+  for (const [text, pattern] of cases) {
+    const s = setup({
+      folders: SPACE_FOLDERS,
+      files: SPACE_FILES,
+      groqReplies: [planJson(buildPlan())]
+    });
+    const token = await login(s.env);
+    const data = await buildChat(s.env, token, text);
+    assert.equal(data.error, undefined, text);
+    assert.match(data.reply, pattern, text);
+    assert.doesNotMatch(data.reply, /[#*`\n]/, text + " plain line");
+    assert.equal(s.puts.length, 0, text + " writes");
+    assert.equal(s.groqCalls.length, 0, text + " model calls");
+  }
 });

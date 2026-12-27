@@ -124,21 +124,34 @@
     return MAX_LEN_CHAT;
   }
 
+  // The session token stays in memory only, so the lock shows on every open.
+  var tokenMemory = "";
+
   function getToken() {
-    try {
-      return localStorage.getItem(TOKEN_KEY) || "";
-    } catch (e) {
-      return "";
-    }
+    return tokenMemory;
   }
 
   function setToken(value) {
+    tokenMemory = value || "";
     try {
-      if (value) localStorage.setItem(TOKEN_KEY, value);
-      else localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
     } catch (e) {
       // The lock screen still works for this visit when storage is blocked.
     }
+  }
+
+  function sha256Hex(text) {
+    var enc = new TextEncoder();
+    return crypto.subtle
+      .digest("SHA-256", enc.encode(text))
+      .then(function (buf) {
+        var bytes = new Uint8Array(buf);
+        var out = "";
+        for (var i = 0; i < bytes.length; i++) {
+          out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+        }
+        return out;
+      });
   }
 
   function showLock(message, canLogin) {
@@ -683,11 +696,19 @@
     }
     lockError.textContent = "";
     lockBtn.disabled = true;
-    fetch(LOGIN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: password })
-    })
+    if (!window.crypto || !crypto.subtle) {
+      lockBtn.disabled = false;
+      lockError.textContent = OFFLINE_LOCK;
+      return;
+    }
+    sha256Hex("sparky-login-v1:" + password)
+      .then(function (passwordHash) {
+        return fetch(LOGIN_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passwordHash: passwordHash })
+        });
+      })
       .then(function (res) {
         return res.json().catch(function () {
           return null;
@@ -705,6 +726,12 @@
           return;
         }
         if (data && data.error === "wrong_password") {
+          lockError.textContent = WRONG_PASSWORD;
+          lockInput.value = "";
+          lockInput.focus();
+          return;
+        }
+        if (data && data.error === "bad_request") {
           lockError.textContent = WRONG_PASSWORD;
           lockInput.value = "";
           lockInput.focus();
@@ -777,8 +804,9 @@
   });
 
   setMode("chat");
-  if (getToken()) hideLock();
-  else showLock(LOCK_PROMPT, true);
+  setToken("");
+  hideLock();
+  showLock(LOCK_PROMPT, true);
   checkHealth();
   updateOffline();
   window.addEventListener("online", updateOffline);

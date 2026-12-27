@@ -267,18 +267,33 @@ function b64url(bytes) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function sessionKey(password) {
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const bytes = new Uint8Array(buf);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+  }
+  return out;
+}
+
+// The page sends this hash instead of the plain password.
+function passwordHashOf(password) {
+  return sha256Hex("sparky-login-v1:" + String(password));
+}
+
+function sessionKey(passwordHash) {
   return crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(password),
+    new TextEncoder().encode(passwordHash),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
   );
 }
 
-async function makeSession(password) {
-  const key = await sessionKey(password);
+async function makeSession(passwordHash) {
+  const key = await sessionKey(passwordHash);
   const exp = String(Date.now() + SESSION_TTL_MS);
   const sig = await crypto.subtle.sign(
     "HMAC",
@@ -288,7 +303,7 @@ async function makeSession(password) {
   return exp + "." + b64url(new Uint8Array(sig));
 }
 
-async function checkSession(password, token) {
+async function checkSession(passwordHash, token) {
   if (typeof token !== "string") return false;
   const parts = token.split(".");
   if (parts.length !== 2 || !/^\d{10,16}$/.test(parts[0])) return false;
@@ -296,7 +311,7 @@ async function checkSession(password, token) {
   const exp = Number(parts[0]);
   if (!exp || exp < Date.now()) return false;
   try {
-    const key = await sessionKey(password);
+    const key = await sessionKey(passwordHash);
     const sig = await crypto.subtle.sign(
       "HMAC",
       key,
@@ -320,7 +335,8 @@ async function checkAuth(request, env, headers) {
   const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";
   if (!pass) return appError("password_not_set_up", 401, headers);
   const token = readToken(request);
-  if (!token || !(await checkSession(pass, token))) {
+  const hash = await passwordHashOf(pass);
+  if (!token || !(await checkSession(hash, token))) {
     return appError("locked", 401, headers);
   }
   return null;
@@ -338,11 +354,15 @@ async function handleLogin(request, env, headers) {
   }
   const pass = env && env.SPARKY_PASSWORD ? String(env.SPARKY_PASSWORD) : "";
   if (!pass) return appError("password_not_set_up", 200, headers);
-  const given = typeof body.password === "string" ? body.password : "";
-  if (!given || !timingSafeEqualStr(given, pass)) {
+  const given = typeof body.passwordHash === "string" ? body.passwordHash : "";
+  if (!/^[0-9a-f]{64}$/.test(given)) {
+    return appError("bad_request", 400, headers);
+  }
+  const expected = await passwordHashOf(pass);
+  if (!timingSafeEqualStr(given, expected)) {
     return appError("wrong_password", 401, headers);
   }
-  const token = await makeSession(pass);
+  const token = await makeSession(expected);
   return json({ ok: true, token: token }, 200, headers);
 }
 
@@ -1120,7 +1140,7 @@ const CHAT_STRONG_WORDS = {};
   "bye goodbye love awesome amazing perfect wonderful super really wow yes yeah yep yup no nope " +
   "fine alright sure glad happy whats what how can could do does help please keep up smart best " +
   "neat lovely beautiful pretty clean simple easy fast quick fun funny more see ya later morning " +
-  "evening night"
+  "evening night sorry apologies apologize oops whoops welcome cya gn tc"
 )
   .split(" ")
   .forEach(function (word) {
@@ -1172,7 +1192,13 @@ function buildChatReply(text) {
   if (/\b(thanks|thank|thx|ty)\b/.test(msg)) {
     return "You are welcome! Tell me what to add or change, like: add a score label.";
   }
-  if (/\b(hello|hi|hey|hiya|morning|evening)\b/.test(msg)) {
+  if (/\b(bye|goodbye|cya|gn|tc)\b|\bsee ya\b|\blater\b|\bnight\b/.test(msg)) {
+    return "Bye! Come back when you want to build or change something.";
+  }
+  if (/\b(sorry|oops|apologies|apologize|whoops)\b|\bmy bad\b/.test(msg)) {
+    return "No problem! Tell me what to make, or what to add or change.";
+  }
+  if (/\b(hello|hi|hey|hiya|morning|evening|welcome)\b/.test(msg)) {
     return "Hello! Tell me what to make, or tell me what to add or change, like: add a score label.";
   }
   return "Thank you! Tell me what to add or change, like: add a score label.";

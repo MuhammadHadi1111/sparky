@@ -160,7 +160,7 @@ In Build mode Sparky writes small web apps to `MuhammadHadi1111/sparky-builds` (
 ## Routes
 
 - GET /health: open. Shows ok, keySet, buildReady, gmailSet, githubReadSet and passwordSet.
-- POST /api/login: body {"password": "..."}. Returns a signed token.
+- POST /api/login: body {"passwordHash": "<sha-256 hex of sparky-login-v1:password>"}. Returns a signed token.
 - POST /api/chat: needs header X-Sparky-Token. Body {mode, messages}.
 - GET /api/memory: needs header X-Sparky-Token. Lists notes.
 - POST /api/memory: needs header X-Sparky-Token. Body {title, text}.
@@ -181,4 +181,4 @@ The page lives in the repo root: `index.html`, `style.css`, `history.js`, `app.j
 - `sw.js` is the service worker. It caches the page files so Sparky opens with no internet. Answers still need the internet.
 - Change `CACHE_NAME` in `sw.js` (for example `sparky-v3`) when you change a page file. The browser then loads the new files.
 - Chat history is saved on the device in localStorage under `sparky_history`, one list per mode, newest 60 messages each. The Clear chat button wipes it after one confirm.
-- The password token stays in localStorage under `sparky_token`. The password itself is never saved on the device.
+- The password token stays in memory only and is lost when the app closes, so the lock shows on every open. The password itself is never saved on the device.
